@@ -2,6 +2,7 @@ import { db } from './db.js';
 import { removeBackground } from './bg.js';
 import { SLOT_OF, SLOTS, MAX_ACC, emptyParts, partIds, isComplete, collageHtml, suggestRules, cleanParts, parseContext } from './phoi.js';
 import { getKey, connectKey, forgetKey, askJson } from './ai.js';
+import { tryItems, makeItemsImage, buildPrompt } from './thudo.js';
 import {
   TRIP_OCC, daysBetween, dayLabel, isoDate, tempToWeather, wmoText, searchPlace, fetchWeather,
   planTrip, setNeedLabel, alternative, packedItems, defaultEssentials,
@@ -76,7 +77,8 @@ const wx = {}; // trạng thái tải thời tiết theo chuyến: 'loading' | '
 let E = null; // món đang thêm hoặc sửa
 let O = null; // bộ phối đang tạo hoặc sửa
 let G = { occ: '', weather: '', note: '', results: [], busy: false, msg: '', avoid: [] }; // phần gợi ý
-let sheetMode = null; // 'item' | 'outfit' | 'suggest'
+let T = null; // phần thử lên người
+let sheetMode = null; // 'item' | 'outfit' | 'suggest' | 'tryon'
 const getItem = (id) => S.items.find((i) => i.id === id);
 
 const $app = document.getElementById('app');
@@ -552,9 +554,19 @@ function renderOutfits() {
     : `<div class="empty" style="padding-top:28px"><h2>Chưa có bộ phối nào</h2><p>Bấm "Gợi ý cho tôi" để app đề xuất, hoặc "Tự phối" để tự chọn từng món.</p></div>`}`;
 }
 
+function tryUrl(o) {
+  const key = 'try:' + o.id;
+  const old = urlCache.get(key);
+  if (old && old.blob === o.tryon) return old.url;
+  if (old) URL.revokeObjectURL(old.url);
+  const url = URL.createObjectURL(o.tryon);
+  urlCache.set(key, { blob: o.tryon, url });
+  return url;
+}
+
 function outfitCard(o) {
   return `<button class="ocard" data-outfit="${o.id}">
-    ${collage(o.parts)}
+    ${o.tryon ? `<div class="collage"><img class="tryimg" src="${tryUrl(o)}" alt="Ảnh thử lên người"></div>` : collage(o.parts)}
     <div class="nm">${esc(o.name)}</div>
     ${(o.occ || []).length ? `<div class="tags">${o.occ.map(occName).join(' · ')}</div>` : ''}
   </button>`;
@@ -586,6 +598,7 @@ function openOutfit(outfit, preset = {}) {
         <div class="field"><label for="of-note">Ghi chú</label><textarea id="of-note" placeholder="Ví dụ: thêm khuyên tai ngọc trai">${esc(O.note || '')}</textarea></div>
         <div class="actions">
           <button class="btn block" data-act="save">Lưu bộ phối</button>
+          <button class="btn ghost block" data-act="tryon">Thử lên người (dùng Gemini)</button>
           ${O.isNew ? '' : '<button class="btn danger block" data-act="delete">Xóa bộ này</button>'}
         </div>
       </div>
@@ -636,9 +649,8 @@ function closeOutfit(afterSave) {
   else if (afterSave) render();
 }
 
-async function saveOutfit() {
-  if (!O) return;
-  if (!isComplete(O.parts)) return toast('Bộ phối cần có đầm, hoặc áo và quần/váy');
+// Lưu bộ đang mở vào máy, trả về bản đã lưu (dùng chung cho nút Lưu và nút Thử lên người)
+async function storeOutfit() {
   const now = Date.now();
   const name = document.getElementById('of-name').value.trim();
   const o = {
@@ -651,10 +663,18 @@ async function saveOutfit() {
     createdAt: O.createdAt || now,
     updatedAt: now,
   };
+  if (O.tryon) o.tryon = O.tryon;
   await db.put('outfits', o);
   const i = S.outfits.findIndex((x) => x.id === o.id);
   if (i >= 0) S.outfits[i] = o; else S.outfits.push(o);
   if (O.fromSuggest !== null && G.results[O.fromSuggest]) G.results[O.fromSuggest].saved = true;
+  return o;
+}
+
+async function saveOutfit() {
+  if (!O) return;
+  if (!isComplete(O.parts)) return toast('Bộ phối cần có đầm, hoặc áo và quần/váy');
+  await storeOutfit();
   const isNew = O.isNew;
   closeOutfit(true);
   if (S.tab === 'outfits' && sheetMode !== 'suggest') render();
@@ -685,7 +705,214 @@ function outfitClick(ev) {
   if (t.dataset.act === 'close') closeOutfit();
   else if (t.dataset.act === 'save') saveOutfit();
   else if (t.dataset.act === 'delete') deleteOutfit();
+  else if (t.dataset.act === 'tryon') startTryOn();
 }
+
+// ================== Thử lên người (qua app Gemini) ==================
+const GEMINI_URL = 'https://gemini.google.com/app';
+const $tryPicker = document.createElement('input');
+$tryPicker.type = 'file';
+$tryPicker.accept = 'image/*';
+$tryPicker.hidden = true;
+document.body.appendChild($tryPicker);
+let tryPickFor = 'body'; // 'body' | 'result'
+
+async function startTryOn() {
+  if (!O) return;
+  if (!isComplete(O.parts)) return toast('Bộ phối cần có đầm, hoặc áo và quần/váy');
+  const o = await storeOutfit(); // lưu trước để không mất phần vừa chọn
+  O = null;
+  if (S.tab === 'outfits') render();
+  openTryOn(o.id);
+}
+
+async function openTryOn(id) {
+  const o = S.outfits.find((x) => x.id === id);
+  if (!o) return;
+  const items = tryItems(o.parts, getItem);
+  T = { id, items, prompt: buildPrompt(items, { catName, colorName }), itemsBlob: null, itemsUrl: '', body: null, bodyUrl: '' };
+  T.body = await db.getSetting('bodyPhoto', null);
+  if (T.body) T.bodyUrl = URL.createObjectURL(T.body);
+  showSheet('tryon');
+  renderTryOn();
+  const blob = await makeItemsImage(items);
+  if (!T || T.id !== id) return;
+  T.itemsBlob = blob;
+  T.itemsUrl = URL.createObjectURL(blob);
+  renderTryOn();
+}
+
+function renderTryOn() {
+  if (!T) return;
+  const o = S.outfits.find((x) => x.id === T.id);
+  if (!o) return;
+  const two = !!T.body;
+  const scroll = document.querySelector('#sheet .body')?.scrollTop || 0;
+  $sheet.innerHTML = `
+    <div class="panel tall" role="dialog" aria-modal="true" aria-labelledby="try-title">
+      <header>
+        <button data-act="back">‹ Bộ phối</button>
+        <h2 id="try-title">Thử lên người</h2>
+        <span style="width:84px"></span>
+      </header>
+      <div class="body">
+        ${o.tryon ? `<div class="try-result"><img src="${tryUrl(o)}" alt="Ảnh thử lên người"></div>
+          <div class="photo-actions"><button class="chip" data-act="try-attach">Đổi ảnh kết quả</button><button class="chip" data-act="try-unattach">Bỏ ảnh này</button></div>
+          <p class="note" style="margin-bottom:18px">Ảnh do AI vẽ để bạn hình dung. Màu, độ dài và độ rộng của đồ có thể lệch đôi chút so với thật.</p>` : ''}
+        <div class="try-pair">
+          <div class="try-box">
+            <div class="try-pic">${T.body ? `<img src="${T.bodyUrl}" alt="Ảnh toàn thân của bạn">`
+              : `<button class="pick" data-act="try-body">${ICON.camera}<b>Chọn ảnh toàn thân</b><span>Chọn một lần, app nhớ cho các lần sau</span></button>`}</div>
+            <small>Ảnh của bạn</small>
+          </div>
+          <div class="try-box">
+            <div class="try-pic">${T.itemsUrl ? `<img src="${T.itemsUrl}" alt="Ảnh ghép các món">` : '<div class="spin"></div>'}</div>
+            <small>Các món trong bộ</small>
+          </div>
+        </div>
+        ${T.body ? '<div class="photo-actions"><button class="chip" data-act="try-body">Đổi ảnh của bạn</button><button class="chip" data-act="try-body-del">Xóa ảnh của bạn</button></div>' : ''}
+        <p class="note">Ảnh của bạn chỉ lưu trong máy này. App không tự gửi đi đâu, Google chỉ nhận ảnh khi bạn tự dán vào Gemini.</p>
+
+        <ol class="try-steps">
+          <li><b>Lưu ${two ? '2 ảnh' : 'ảnh các món'} vào máy</b>
+            <span>Bấm nút dưới, chọn "Lưu ${two ? '2 hình ảnh' : 'hình ảnh'}".${two ? '' : ' Ảnh toàn thân thì bạn chuẩn bị sẵn trong thư viện ảnh.'}</span>
+            <button class="btn" data-act="try-save" ${T.itemsBlob ? '' : 'disabled'}>Lưu ảnh</button></li>
+          <li><b>Chép câu lệnh</b>
+            <button class="btn ghost" data-act="try-copy">Chép câu lệnh</button>
+            <details class="profile"><summary>Xem câu lệnh</summary><pre class="try-prompt">${esc(T.prompt)}</pre></details></li>
+          <li><b>Mở Gemini và gửi</b>
+            <span>Trong Gemini, bấm dấu <b>+</b>, chọn ảnh toàn thân và ảnh các món vừa lưu. Chạm giữ ô nhập chữ, chọn <b>Dán</b>, rồi gửi. Chờ khoảng nửa phút.</span>
+            <a class="btn ghost" href="${GEMINI_URL}" target="_blank" rel="noopener">Mở Gemini</a></li>
+          <li><b>Gắn ảnh kết quả vào bộ phối</b>
+            <span>Chạm giữ ảnh Gemini vẽ, chọn lưu vào Ảnh. Quay lại đây và bấm nút dưới.</span>
+            <button class="btn ghost" data-act="try-attach">${o.tryon ? 'Đổi ảnh kết quả' : 'Gắn ảnh kết quả'}</button></li>
+        </ol>
+      </div>
+    </div>`;
+  const body = document.querySelector('#sheet .body');
+  if (body) body.scrollTop = scroll;
+}
+
+function closeTryOn() {
+  const id = T && T.id;
+  if (T) { if (T.itemsUrl) URL.revokeObjectURL(T.itemsUrl); if (T.bodyUrl) URL.revokeObjectURL(T.bodyUrl); }
+  T = null;
+  hideSheet();
+  if (S.tab === 'outfits') render();
+  const o = S.outfits.find((x) => x.id === id);
+  if (o) openOutfit(o);
+}
+
+async function shareFiles(files, title) {
+  try {
+    if (navigator.canShare && navigator.canShare({ files })) {
+      await navigator.share({ files, title });
+      return true;
+    }
+  } catch (e) {
+    if (e.name === 'AbortError') return false;
+  }
+  for (const f of files) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(f);
+    a.download = f.name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+  }
+  return true;
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch {
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    ta.setSelectionRange(0, text.length);
+    let ok = false;
+    try { ok = document.execCommand('copy'); } catch {}
+    ta.remove();
+    return ok;
+  }
+}
+
+async function onTryPicked(file) {
+  if (!file || !T) return;
+  let blob;
+  try {
+    const img = await loadImage(file);
+    blob = await toBlob(fit(img, tryPickFor === 'body' ? 1400 : 1200), 'image/jpeg', 0.88);
+  } catch {
+    return toast('Không đọc được ảnh này. Bạn chọn ảnh khác nhé.');
+  }
+  if (tryPickFor === 'body') {
+    await db.setSetting('bodyPhoto', blob);
+    if (T.bodyUrl) URL.revokeObjectURL(T.bodyUrl);
+    T.body = blob;
+    T.bodyUrl = URL.createObjectURL(blob);
+    toast('Đã lưu ảnh của bạn');
+  } else {
+    const o = S.outfits.find((x) => x.id === T.id);
+    if (!o) return;
+    o.tryon = blob;
+    o.updatedAt = Date.now();
+    try { await db.put('outfits', o); } catch { return toast('Không lưu được. Có thể điện thoại đã đầy bộ nhớ.'); }
+    toast('Đã gắn ảnh vào bộ phối');
+    renderTryOn();
+    document.querySelector('#sheet .body')?.scrollTo(0, 0);
+    return;
+  }
+  renderTryOn();
+}
+$tryPicker.addEventListener('change', () => onTryPicked($tryPicker.files[0]));
+
+async function tryOnClick(ev) {
+  if (ev.target === $sheet) return closeTryOn();
+  const t = ev.target.closest('button');
+  if (!t || !T) return;
+  switch (t.dataset.act) {
+    case 'back': closeTryOn(); break;
+    case 'try-body': tryPickFor = 'body'; $tryPicker.value = ''; $tryPicker.click(); break;
+    case 'try-attach': tryPickFor = 'result'; $tryPicker.value = ''; $tryPicker.click(); break;
+    case 'try-body-del':
+      if (!confirm('Xóa ảnh toàn thân của bạn khỏi app?')) break;
+      await db.setSetting('bodyPhoto', null);
+      if (T.bodyUrl) URL.revokeObjectURL(T.bodyUrl);
+      T.body = null; T.bodyUrl = '';
+      renderTryOn();
+      break;
+    case 'try-unattach': {
+      const o = S.outfits.find((x) => x.id === T.id);
+      if (!o || !confirm('Bỏ ảnh thử lên người của bộ này?')) break;
+      delete o.tryon;
+      o.updatedAt = Date.now();
+      await db.put('outfits', o);
+      renderTryOn();
+      break;
+    }
+    case 'try-copy': {
+      const ok = await copyText(T.prompt);
+      toast(ok ? 'Đã chép câu lệnh' : 'Chưa chép được. Bạn mở "Xem câu lệnh" và tự chép nhé.');
+      break;
+    }
+    case 'try-save': {
+      if (!T.itemsBlob) break;
+      const files = [new File([T.itemsBlob], 'cac-mon-do.jpg', { type: 'image/jpeg' })];
+      if (T.body) files.unshift(new File([T.body], 'anh-cua-toi.jpg', { type: 'image/jpeg' }));
+      if (await shareFiles(files, 'Thử lên người')) toast('Xong bước 1. Tiếp theo: chép câu lệnh');
+      break;
+    }
+  }
+}
+
 
 // ================== Gợi ý phối đồ ==================
 const CONTEXT_CHIPS = [
@@ -1278,7 +1505,7 @@ function backupBox() {
     <button class="btn block" data-act="backup-save">Lưu file sao lưu</button>
     <small style="margin-top:8px">Trên iPhone, chọn <b>Lưu vào Tệp</b> rồi chọn iCloud Drive để file không mất khi đổi máy.</small>`;
   return `<button class="btn block" data-act="backup-make">Tạo bản sao lưu</button>
-    <small style="margin-top:8px">Gồm toàn bộ ảnh, bộ phối và chuyến đi. Không gồm mã khóa AI.</small>`;
+    <small style="margin-top:8px">Gồm toàn bộ ảnh, bộ phối (kể cả ảnh thử lên người) và chuyến đi. Không gồm mã khóa AI.</small>`;
 }
 function refreshBackupBox() {
   const el = document.getElementById('backup-box');
@@ -1458,6 +1685,7 @@ $sheet.addEventListener('click', (ev) => {
   if (sheetMode === 'trip-new') return newTripClick(ev);
   if (sheetMode === 'trip-add') return tripAddClick(ev);
   if (sheetMode === 'outfit') return outfitClick(ev);
+  if (sheetMode === 'tryon') return tryOnClick(ev);
   if (sheetMode === 'suggest') return suggestClick(ev);
   if (ev.target === $sheet) { closeEditor(); return; }
   const t = ev.target.closest('button');

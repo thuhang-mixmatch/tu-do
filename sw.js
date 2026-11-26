@@ -1,10 +1,10 @@
 // Giữ một bản app trong máy để mở được cả khi không có mạng (ví dụ trên máy bay).
 // Mỗi lần sửa app, tăng số phiên bản dưới đây để điện thoại tải bản mới.
-const VERSION = 'tu-do-v3';
+const VERSION = 'tu-do-v4';
 const LIB_CACHE = 'tu-do-thu-vien';
 const SHELL = [
   './', 'index.html', 'css/style.css', 'manifest.webmanifest',
-  'js/app.js', 'js/db.js', 'js/bg.js', 'js/phoi.js', 'js/ai.js', 'js/vali.js', 'js/backup.js',
+  'js/app.js', 'js/db.js', 'js/bg.js', 'js/phoi.js', 'js/ai.js', 'js/vali.js', 'js/backup.js', 'js/thudo.js',
   'icons/icon-180.png', 'icons/icon-192.png', 'icons/icon-512.png',
 ];
 // Thư viện xóa phông nền: tải một lần rồi giữ lại

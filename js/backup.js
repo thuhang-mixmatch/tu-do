@@ -15,9 +15,13 @@ async function dataUrlToBlob(url) {
 }
 
 export async function makeBackup(onProgress) {
-  const [items, outfits, trips] = await Promise.all([db.all('items'), db.all('outfits'), db.all('trips')]);
+  const [items, rawOutfits, trips, body] = await Promise.all([db.all('items'), db.all('outfits'), db.all('trips'), db.getSetting('bodyPhoto', null)]);
+  // Ảnh thử lên người của từng bộ phối và ảnh toàn thân cũng được đổi sang chữ để nằm trong file
+  const outfits = [];
+  for (const o of rawOutfits) outfits.push(o.tryon ? { ...o, tryon: await blobToDataUrl(o.tryon) } : o);
   const parts = [
     `{"app":"tu-do","version":1,"createdAt":${Date.now()},"counts":${JSON.stringify({ items: items.length, outfits: outfits.length, trips: trips.length })},`,
+    `"body":${JSON.stringify(body ? await blobToDataUrl(body) : null)},`,
     `"outfits":${JSON.stringify(outfits)},"trips":${JSON.stringify(trips)},"items":[`,
   ];
   for (let i = 0; i < items.length; i++) {
@@ -53,6 +57,12 @@ export async function restoreBackup(data, onProgress) {
     await db.put('items', it);
     onProgress && onProgress(i + 1, data.items.length);
   }
-  for (const o of data.outfits || []) await db.put('outfits', o);
+  for (const o of data.outfits || []) {
+    const rec = { ...o };
+    if (typeof rec.tryon === 'string') rec.tryon = await dataUrlToBlob(rec.tryon);
+    else delete rec.tryon;
+    await db.put('outfits', rec);
+  }
+  if (data.body) await db.setSetting('bodyPhoto', await dataUrlToBlob(data.body));
   for (const t of data.trips || []) await db.put('trips', t);
 }
