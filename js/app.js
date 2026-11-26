@@ -1,6 +1,6 @@
 import { db } from './db.js';
 import { removeBackground } from './bg.js';
-import { SLOT_OF, SLOTS, MAX_ACC, emptyParts, partIds, isComplete, collageHtml, suggestRules, cleanParts } from './phoi.js';
+import { SLOT_OF, SLOTS, MAX_ACC, emptyParts, partIds, isComplete, collageHtml, suggestRules, cleanParts, parseContext } from './phoi.js';
 import { getKey, connectKey, forgetKey, askJson } from './ai.js';
 import {
   TRIP_OCC, daysBetween, dayLabel, isoDate, tempToWeather, wmoText, searchPlace, fetchWeather,
@@ -688,8 +688,15 @@ function outfitClick(ev) {
 }
 
 // ================== Gợi ý phối đồ ==================
+const CONTEXT_CHIPS = [
+  'Gặp đối tác quan trọng', 'Hẹn hò', 'Đám cưới bạn', 'Cà phê cuối tuần', 'Đi bộ nhiều',
+  'Muốn chụp ảnh đẹp', 'Thoải mái, dễ vận động', 'Thanh lịch, kín đáo', 'Trẻ trung, năng động', 'Nữ tính, dịu dàng',
+  'Ưu tiên giày bệt', 'Không mặc màu đen',
+];
+
 async function openSuggest() {
   const key = await getKey();
+  if (G.profile === undefined) G.profile = await db.getSetting('styleProfile', '');
   const one = (group, arr) => `<div class="chips">${arr.map((o) => `<button class="chip ${G[group] === o.id ? 'on' : ''}" data-g="${group}" data-v="${o.id}">${o.name}</button>`).join('')}</div>`;
   $sheet.innerHTML = `
     <div class="panel tall" role="dialog" aria-modal="true" aria-labelledby="sg-title">
@@ -699,14 +706,24 @@ async function openSuggest() {
         <span style="width:64px"></span>
       </header>
       <div class="body">
-        <div class="field"><span class="lbl">Bạn đi đâu?</span>${one('occ', OCCASIONS)}</div>
+        <div class="field">
+          <label for="sg-note">Kể cho app nghe <span class="hint">(càng chi tiết, gợi ý càng hợp)</span></label>
+          <textarea id="sg-note" rows="4" placeholder="Ví dụ: Tối thứ Bảy đi ăn sinh nhật bạn thân ở nhà hàng, trời se lạnh. Muốn trông nữ tính nhưng không quá điệu. Phải đi bộ một đoạn nên ưu tiên giày thấp, không mặc màu đen.">${esc(G.note)}</textarea>
+          <div class="chips ctx" style="margin-top:8px">${CONTEXT_CHIPS.map((c) => `<button class="chip" data-ctx="${esc(c)}">+ ${esc(c)}</button>`).join('')}</div>
+          <p class="note">Nên kể: đi đâu, gặp ai, làm gì, thời tiết, muốn trông thế nào, màu muốn có hoặc muốn tránh.</p>
+        </div>
+        <div class="field"><span class="lbl">Dịp <span class="hint">(app tự hiểu từ mô tả, hoặc bạn chọn)</span></span>${one('occ', OCCASIONS)}</div>
         <div class="field"><span class="lbl">Thời tiết</span>${one('weather', WEATHER)}</div>
-        ${key ? `<div class="field"><label for="sg-note">Muốn thêm gì? <span class="hint">(cho AI)</span></label><textarea id="sg-note" placeholder="Ví dụ: đi cà phê với bạn, muốn trông trẻ trung">${esc(G.note)}</textarea></div>` : ''}
+        <details class="field profile" ${G.profile ? '' : 'open'}>
+          <summary><span class="lbl" style="display:inline">Về bạn <span class="hint">(app luôn ghi nhớ)</span></span></summary>
+          <textarea id="sg-profile" rows="3" placeholder="Ví dụ: Cao 1m58, dáng nhỏ. Thích phong cách thanh lịch, tối giản. Hạn chế màu cam. Hay đi giày bệt.">${esc(G.profile)}</textarea>
+          <p class="note">Viết một lần là app dùng cho mọi lần gợi ý sau.</p>
+        </details>
         <div class="duo">
           ${key ? `<button class="btn" data-act="run-ai">${SPARK} Gợi ý bằng AI</button><button class="btn ghost" data-act="run-quick">Gợi ý nhanh</button>`
                 : `<button class="btn" data-act="run-quick">${SPARK} Gợi ý nhanh</button>`}
         </div>
-        ${key ? '' : '<p class="note" style="margin-top:-6px">Muốn gợi ý thông minh hơn? Vào Cài đặt để kết nối AI Gemini miễn phí.</p>'}
+        ${key ? '' : '<p class="note" style="margin-top:-6px">Gợi ý nhanh hiểu được dịp, thời tiết và màu trong mô tả. Muốn app hiểu hết mô tả (phong cách, dáng người, hoàn cảnh), vào Cài đặt kết nối AI Gemini miễn phí.</p>'}
         <div id="sg-results"></div>
       </div>
     </div>`;
@@ -718,7 +735,8 @@ function renderResults() {
   const el = document.getElementById('sg-results');
   if (!el) return;
   if (G.busy) { el.innerHTML = `<div class="busy-row"><span class="spin"></span>${esc(G.msg)}</div>`; return; }
-  let html = G.msg ? `<p class="note ${G.msgWarn ? 'warn' : ''}">${esc(G.msg)}</p>` : '';
+  let html = G.understood && !G.lastAi && G.results.length ? `<p class="understood">${esc(G.understood)}</p>` : '';
+  html += G.msg ? `<p class="note ${G.msgWarn ? 'warn' : ''}">${esc(G.msg)}</p>` : '';
   html += G.results.map((r, i) => `
     <div class="result">
       ${collage(r.parts)}
@@ -738,22 +756,44 @@ function renderResults() {
 function readSuggestNote() {
   const n = document.getElementById('sg-note');
   if (n) G.note = n.value;
+  const p = document.getElementById('sg-profile');
+  if (p && p.value !== G.profile) {
+    G.profile = p.value;
+    db.setSetting('styleProfile', G.profile.trim());
+  }
 }
 
 function runQuick() {
   readSuggestNote();
-  const res = suggestRules(S.items, { occ: G.occ, weather: G.weather, count: 3, avoid: G.avoid });
+  // Đọc mô tả và hồ sơ: dịp, thời tiết lấy từ mô tả nếu bạn chưa chọn; màu lấy từ cả hai
+  const ctx = parseContext(G.note);
+  const prof = parseContext(G.profile);
+  const occ = G.occ || ctx.occ;
+  const weather = G.weather || ctx.weather;
+  const avoidColors = new Set([...prof.avoid, ...ctx.avoid]);
+  const preferColors = new Set([...prof.prefer, ...ctx.prefer].filter((c) => !avoidColors.has(c)));
+  const res = suggestRules(S.items, { occ, weather, count: 3, avoid: G.avoid, preferColors, avoidColors });
   G.lastAi = false;
   G.results = res.map((r) => ({ ...r, name: '', saved: false }));
   G.avoid.push(...res.map((r) => r.key));
   G.msgWarn = !res.length;
   G.msg = res.length ? '' : (G.avoid.length ? 'Hết cách phối mới với các món hiện có. Thử chọn dịp hoặc thời tiết khác, hoặc thêm đồ vào tủ.' : 'Chưa phối được bộ nào. Tủ đồ cần có đầm, hoặc cả áo và quần/váy hợp với lựa chọn này.');
   if (!res.length) G.avoid = [];
+  // Cho bạn thấy app đã hiểu những gì
+  const bits = [];
+  if (occ) bits.push('dịp ' + occName(occ));
+  if (weather) bits.push(weatherName(weather).toLowerCase());
+  if (preferColors.size) bits.push('ưu tiên màu ' + [...preferColors].map(colorName).join(', ').toLowerCase());
+  if (avoidColors.size) bits.push('tránh màu ' + [...avoidColors].map(colorName).join(', ').toLowerCase());
+  G.understood = bits.length ? 'App hiểu: ' + bits.join(' · ') : '';
+  G.resultOcc = occ; G.resultWeather = weather;
   renderResults();
 }
 
 async function runAi() {
   readSuggestNote();
+  const ctx = parseContext(G.note);
+  G.resultOcc = G.occ || ctx.occ; G.resultWeather = G.weather || ctx.weather;
   G.busy = true; G.msg = 'AI đang chọn đồ cho bạn…'; G.msgWarn = false;
   renderResults();
   const list = S.items.map((i) => ({
@@ -764,15 +804,17 @@ async function runAi() {
   const prompt = `Bạn là chuyên viên phối đồ (stylist) cho một phụ nữ Việt Nam. Dưới đây là tủ đồ của cô ấy dạng JSON.
 "vi_tri" của mỗi món: top (áo), bottom (quần hoặc chân váy), dress (đầm, đồ liền), outer (áo khoác), shoes (giày dép), bag (túi), acc (phụ kiện).
 
-Yêu cầu: gợi ý 3 bộ khác nhau${G.occ ? ` cho dịp "${occName(G.occ)}"` : ''}${G.weather ? `, thời tiết "${weatherName(G.weather)}"` : ''}.${G.note.trim() ? ` Mong muốn thêm của cô ấy: "${G.note.trim()}".` : ''}
-
+Yêu cầu: gợi ý 3 bộ khác nhau${G.occ ? ` cho dịp "${occName(G.occ)}"` : ''}${G.weather ? `, thời tiết "${weatherName(G.weather)}"` : ''}.
+${G.note.trim() ? `\nHoàn cảnh và mong muốn cô ấy kể (đọc kỹ, đây là điều quan trọng nhất):\n"""${G.note.trim()}"""\n` : ''}${G.profile && G.profile.trim() ? `\nThông tin về cô ấy (vóc dáng, gu, điều thích và không thích):\n"""${G.profile.trim()}"""\n` : ''}
 Quy tắc:
 - Chỉ dùng id có trong tủ đồ, không bịa món mới.
+- Tôn trọng tuyệt đối điều cô ấy nói muốn tránh (màu, kiểu dáng, loại giày...).
+- Nếu chưa chọn dịp hay thời tiết, tự suy ra từ phần hoàn cảnh.
 - Mỗi bộ có hoặc 1 dress, hoặc 1 top cùng 1 bottom. Nên có shoes. bag, outer và acc (tối đa 3) thêm khi hợp lý.
 - Ưu tiên màu hài hòa, hợp dịp và thời tiết. Ba bộ nên khác nhau rõ rệt.
 ${G.avoid.length ? `- Không lặp lại các bộ đã gợi ý trước (mỗi dòng là danh sách id): ${G.avoid.slice(-9).join(' ; ')}\n` : ''}
 Trả về JSON đúng dạng:
-{"outfits":[{"ten":"tên ngắn cho bộ","parts":{"top":"id hoặc null","bottom":"id hoặc null","dress":"id hoặc null","outer":"id hoặc null","shoes":"id hoặc null","bag":"id hoặc null","acc":["id"]},"ly_do":"1 đến 2 câu tiếng Việt, nói vì sao bộ này hợp"}]}
+{"outfits":[{"ten":"tên ngắn cho bộ","parts":{"top":"id hoặc null","bottom":"id hoặc null","dress":"id hoặc null","outer":"id hoặc null","shoes":"id hoặc null","bag":"id hoặc null","acc":["id"]},"ly_do":"1 đến 2 câu tiếng Việt, nói vì sao bộ này hợp với hoàn cảnh và mong muốn của cô ấy"}]}
 
 Tủ đồ:
 ${JSON.stringify(list)}`;
@@ -810,7 +852,7 @@ async function saveResult(i) {
   const now = Date.now();
   const o = {
     id: uid(), name: r.name || defaultOutfitName(r.parts), parts: r.parts,
-    occ: G.occ ? [G.occ] : [], weather: G.weather ? [G.weather] : [], note: r.reason || '',
+    occ: G.resultOcc ? [G.resultOcc] : [], weather: G.resultWeather ? [G.resultWeather] : [], note: r.reason || '',
     createdAt: now, updatedAt: now,
   };
   await db.put('outfits', o);
@@ -824,6 +866,16 @@ function suggestClick(ev) {
   if (ev.target === $sheet) { hideSheet(); render(); return; }
   const t = ev.target.closest('button');
   if (!t || t.disabled) return;
+  if (t.dataset.ctx) {
+    // Bấm cụm từ gợi ý thì thêm vào ô mô tả
+    const n = document.getElementById('sg-note');
+    const cur = n.value.trim();
+    n.value = cur ? `${cur.replace(/[.,;]$/, '')}. ${t.dataset.ctx}.` : `${t.dataset.ctx}.`;
+    G.note = n.value;
+    G.avoid = [];
+    t.classList.add('on');
+    return;
+  }
   if (t.dataset.g) {
     G[t.dataset.g] = G[t.dataset.g] === t.dataset.v ? '' : t.dataset.v;
     G.avoid = [];
@@ -839,7 +891,7 @@ function suggestClick(ev) {
       readSuggestNote();
       const i = +t.dataset.i;
       const r = G.results[i];
-      openOutfit(null, { parts: r.parts, name: r.name, occ: G.occ ? [G.occ] : [], weather: G.weather ? [G.weather] : [], note: r.reason, fromSuggest: i });
+      openOutfit(null, { parts: r.parts, name: r.name, occ: G.resultOcc ? [G.resultOcc] : [], weather: G.resultWeather ? [G.resultWeather] : [], note: r.reason, fromSuggest: i });
       break;
     }
   }

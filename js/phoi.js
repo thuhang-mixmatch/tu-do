@@ -114,15 +114,16 @@ function pick(pool, score) {
  * items: danh sách món. opts: { occ, weather, count, avoid: [chuỗi khóa bộ đã gợi ý] }
  * Trả về [{ parts, reason, key }]
  */
-export function suggestRules(items, { occ = '', weather = '', count = 3, avoid = [] } = {}) {
-  const ok = (it) => fitScore(it, occ, weather) > -2;
+export function suggestRules(items, { occ = '', weather = '', count = 3, avoid = [], preferColors = new Set(), avoidColors = new Set() } = {}) {
+  const ok = (it) => fitScore(it, occ, weather) > -2 && !(it.colors || []).some((c) => avoidColors.has(c));
+  const likes = (it) => ((it.colors || []).some((c) => preferColors.has(c)) ? 1.5 : 0);
   const pools = {};
   for (const s of SLOTS) pools[s.id] = [];
   for (const it of items) {
     const slot = SLOT_OF[it.cat];
     if (slot && ok(it)) pools[slot].push(it);
   }
-  const fs = (it) => fitScore(it, occ, weather);
+  const fs = (it) => fitScore(it, occ, weather) + likes(it);
 
   // Phần chính: đầm, hoặc áo + quần/váy
   const bases = [];
@@ -183,6 +184,54 @@ function reasonText(r, occ, weather) {
   if (!bits.length) bits.push('phối từ những món sẵn có trong tủ');
   const t = bits.join(', ');
   return t.charAt(0).toUpperCase() + t.slice(1) + '.';
+}
+
+// ---------- Đọc hiểu mô tả của người dùng (dùng cho Gợi ý nhanh, không cần AI) ----------
+const OCC_WORDS = [
+  ['trangtrong', ['trang trọng', 'dạ tiệc', 'gala', 'hội nghị', 'lễ trao', 'sự kiện lớn']],
+  ['tiec', ['tiệc', 'đám cưới', 'ăn cưới', 'sinh nhật', 'party', 'liên hoan', 'sự kiện', 'nhà hàng']],
+  ['dilam', ['đi làm', 'công sở', 'văn phòng', 'họp', 'đối tác', 'phỏng vấn', 'thuyết trình', 'công ty', 'khách hàng']],
+  ['dibien', ['biển', 'bãi tắm', 'hồ bơi', 'bể bơi', 'đảo']],
+  ['vandong', ['leo núi', 'gym', 'chạy bộ', 'tập thể dục', 'trekking', 'dã ngoại', 'cắm trại', 'đạp xe', 'yoga']],
+  ['onha', ['ở nhà', 'đi ngủ', 'mặc nhà']],
+  ['daopho', ['cà phê', 'cafe', 'coffee', 'dạo phố', 'đi chơi', 'mua sắm', 'shopping', 'hẹn hò', 'xem phim', 'đi dạo', 'chụp ảnh', 'du lịch']],
+];
+const WEATHER_WORDS = [
+  ['mat', ['se lạnh', 'trời mát', 'mát mẻ', 'mùa thu', 'mùa xuân', 'gió nhẹ']],
+  ['lanh', ['lạnh', 'rét', 'mùa đông', 'tuyết', 'dưới 15 độ']],
+  ['nong', ['nóng', 'nắng', 'mùa hè', 'oi bức', 'trên 30 độ']],
+];
+const COLOR_WORDS = [
+  ['trang', ['trắng']], ['kem', ['màu kem', 'tông kem', 'áo kem', 'váy kem', 'kem sữa', 'màu be', 'tông be', 'be nhạt', 'nude']], ['den', ['đen']], ['xam', ['xám', 'màu ghi']],
+  ['nau', ['nâu']], ['do', ['đỏ']], ['hong', ['hồng']], ['cam', ['cam']], ['vang', ['vàng']],
+  ['xanhla', ['xanh lá', 'xanh rêu', 'xanh lục']], ['navy', ['navy', 'xanh than', 'xanh đen']],
+  ['xanhduong', ['xanh dương', 'xanh da trời', 'xanh biển', 'xanh nước biển', 'xanh denim']],
+  ['tim', ['tím']], ['hoatiet', ['họa tiết', 'hoạ tiết', 'hoa nhí', 'kẻ sọc']], ['anhkim', ['ánh kim', 'kim tuyến', 'lấp lánh']],
+];
+const NEG = /(không|ko|tránh|hạn chế|ghét|đừng|chẳng|bỏ)\s+(mặc\s+|dùng\s+|thích\s+|chọn\s+)?(đồ\s+|màu\s+|tông\s+)?$/;
+
+/** Đọc mô tả, trả về dịp, thời tiết, màu muốn có và màu muốn tránh. */
+export function parseContext(text) {
+  const t = ' ' + String(text || '').toLowerCase().normalize('NFC').replace(/\s+/g, ' ') + ' ';
+  const has = (w) => t.includes(w);
+  const out = { occ: '', weather: '', prefer: new Set(), avoid: new Set() };
+  for (const [id, words] of OCC_WORDS) if (!out.occ && words.some(has)) out.occ = id;
+  for (const [id, words] of WEATHER_WORDS) if (!out.weather && words.some(has)) out.weather = id;
+  for (const [id, words] of COLOR_WORDS) {
+    for (const w of words) {
+      let i = t.indexOf(w);
+      while (i >= 0) {
+        // Bỏ qua "hồng" trong "không", "cam" trong "cảm"... bằng cách bắt buộc trước chữ màu là khoảng trắng
+        if (/\s/.test(t[i - 1] || ' ')) {
+          const before = t.slice(Math.max(0, i - 30), i);
+          (NEG.test(before) ? out.avoid : out.prefer).add(id);
+        }
+        i = t.indexOf(w, i + w.length);
+      }
+    }
+  }
+  for (const id of out.avoid) out.prefer.delete(id);
+  return out;
 }
 
 /** Kiểm tra và sửa một bộ do AI trả về cho đúng với tủ đồ. */
