@@ -358,3 +358,14 @@ details.profile textarea:focus { border-color: var(--accent); }
 .try-steps .btn { height: 42px; padding: 0 18px; font-size: 15px; text-decoration: none; display: inline-flex; align-items: center; }
 .try-steps details.profile { width: 100%; font-size: 14px; }
 .try-prompt { white-space: pre-wrap; font: 13px/1.5 inherit; font-family: inherit; margin: 10px 0 0; color: var(--ink); }
+
+/* ---------- Đồ dùng tự thêm ---------- */
+.ess-open { display: flex; align-items: center; gap: 8px; width: 100%; padding: 12px 14px; color: var(--accent); font-weight: 600; font-size: 14px; text-align: left; }
+.ess-open svg { width: 18px; height: 18px; }
+.ess-add { padding: 10px; display: flex; flex-direction: column; gap: 8px; background: var(--accent-soft); }
+.ess-add input#ess-group { border: 1px solid var(--line); background: var(--surface); border-radius: 12px; padding: 11px 14px; outline: none; width: 100%; }
+.ess-add input:focus { border-color: var(--accent); }
+.ess-opts { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.ess-opts .chip { height: 32px; font-size: 13px; }
+.ee-head { display: flex; align-items: baseline; justify-content: space-between; }
+.link.danger { color: var(--danger); font-size: 13px; }

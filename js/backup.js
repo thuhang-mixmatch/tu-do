@@ -21,7 +21,7 @@ export async function makeBackup(onProgress) {
   for (const o of rawOutfits) outfits.push(o.tryon ? { ...o, tryon: await blobToDataUrl(o.tryon) } : o);
   const parts = [
     `{"app":"tu-do","version":1,"createdAt":${Date.now()},"counts":${JSON.stringify({ items: items.length, outfits: outfits.length, trips: trips.length })},`,
-    `"body":${JSON.stringify(body ? await blobToDataUrl(body) : null)},`,
+    `"body":${JSON.stringify(body ? await blobToDataUrl(body) : null)},"essTemplate":${JSON.stringify(await db.getSetting('essTemplate', null))},`,
     `"outfits":${JSON.stringify(outfits)},"trips":${JSON.stringify(trips)},"items":[`,
   ];
   for (let i = 0; i < items.length; i++) {
@@ -64,5 +64,6 @@ export async function restoreBackup(data, onProgress) {
     await db.put('outfits', rec);
   }
   if (data.body) await db.setSetting('bodyPhoto', await dataUrlToBlob(data.body));
+  if (Array.isArray(data.essTemplate)) await db.setSetting('essTemplate', data.essTemplate);
   for (const t of data.trips || []) await db.put('trips', t);
 }

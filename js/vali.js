@@ -236,18 +236,33 @@ export function packedItems(plan) {
 }
 
 // ---------- Đồ dùng cá nhân ----------
-export function defaultEssentials(nDays, rainy, beach) {
+// Danh sách đồ dùng gốc. Thu Hằng tự sửa được trong "Đồ dùng của tôi" (lưu ở setting essTemplate).
+// "Đồ lót" và "Tất" được app tự ghi số lượng theo số ngày.
+export const BASE_ESSENTIALS = [
+  { group: 'Giấy tờ', names: ['Căn cước / hộ chiếu', 'Ví, thẻ, tiền mặt', 'Vé, xác nhận đặt phòng'] },
+  { group: 'Điện tử', names: ['Điện thoại', 'Sạc điện thoại', 'Sạc dự phòng', 'Tai nghe'] },
+  { group: 'Vệ sinh cá nhân', names: ['Bàn chải, kem đánh răng', 'Sữa rửa mặt', 'Kem dưỡng', 'Kem chống nắng', 'Đồ trang điểm', 'Dầu gội, sữa tắm cỡ nhỏ'] },
+  { group: 'Đồ lót', names: ['Đồ lót', 'Tất'] },
+  { group: 'Khác', names: ['Thuốc cá nhân', 'Kính râm', 'Túi đựng đồ bẩn'] },
+];
+
+export function defaultEssentials(nDays, rainy, beach, template = BASE_ESSENTIALS) {
   const nights = Math.max(1, nDays - 1);
-  const list = [
-    ['Giấy tờ', ['Căn cước / hộ chiếu', 'Ví, thẻ, tiền mặt', 'Vé, xác nhận đặt phòng']],
-    ['Điện tử', ['Điện thoại', 'Sạc điện thoại', 'Sạc dự phòng', 'Tai nghe']],
-    ['Vệ sinh cá nhân', ['Bàn chải, kem đánh răng', 'Sữa rửa mặt', 'Kem dưỡng', 'Kem chống nắng', 'Đồ trang điểm', 'Dầu gội, sữa tắm cỡ nhỏ']],
-    ['Đồ lót', [`Đồ lót (${nDays + 1} bộ)`, `Tất (${nDays} đôi)`]],
-    ['Khác', ['Thuốc cá nhân', 'Kính râm', 'Túi đựng đồ bẩn']],
-  ];
-  if (rainy) list[4][1].push('Ô hoặc áo mưa');
-  if (beach) list[4][1].push('Khăn đi biển');
-  if (nights >= 4) list[4][1].push('Bột giặt gói nhỏ');
+  const qty = (name) => (name === 'Đồ lót' ? `Đồ lót (${nDays + 1} bộ)` : name === 'Tất' ? `Tất (${nDays} đôi)` : name);
+  const list = template.map((g) => ({ group: g.group, names: g.names.map(qty) }));
+  // Món theo chuyến: chỉ thêm khi danh sách chưa có
+  const extras = [];
+  if (rainy) extras.push('Ô hoặc áo mưa');
+  if (beach) extras.push('Khăn đi biển');
+  if (nights >= 4) extras.push('Bột giặt gói nhỏ');
+  const low = (x) => x.trim().toLowerCase();
+  const have = new Set(list.flatMap((g) => g.names.map(low)));
+  const add = extras.filter((x) => !have.has(low(x)));
+  if (add.length) {
+    let g = list.find((x) => x.group === 'Khác');
+    if (!g) list.push((g = { group: 'Khác', names: [] }));
+    g.names.push(...add);
+  }
   let n = 0;
-  return list.flatMap(([group, names]) => names.map((name) => ({ id: 'e' + n++, group, name })));
+  return list.flatMap(({ group, names }) => names.map((name) => ({ id: 'e' + n++, group, name })));
 }

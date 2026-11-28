@@ -5,7 +5,7 @@ import { getKey, connectKey, forgetKey, askJson } from './ai.js';
 import { tryItems, makeItemsImage, buildPrompt } from './thudo.js';
 import {
   TRIP_OCC, daysBetween, dayLabel, isoDate, tempToWeather, wmoText, searchPlace, fetchWeather,
-  planTrip, setNeedLabel, alternative, packedItems, defaultEssentials,
+  planTrip, setNeedLabel, alternative, packedItems, defaultEssentials, BASE_ESSENTIALS,
 } from './vali.js';
 
 // ================== Danh mục ==================
@@ -71,6 +71,9 @@ const S = {
   ocat: 'all', // lọc bộ phối theo dịp
   trips: [],
   tripId: null, // chuyến đi đang mở
+  essT: null, // danh sách đồ dùng của tôi
+  essOpen: null, // nhóm đang mở ô thêm đồ trong chuyến đi
+  essRemember: true,
 };
 let NT = null; // chuyến đi đang tạo
 const wx = {}; // trạng thái tải thời tiết theo chuyến: 'loading' | 'error'
@@ -1145,7 +1148,10 @@ function renderTrips() {
   const list = [...S.trips].sort((a, b) => a.start.localeCompare(b.start));
   $app.innerHTML = `
     <div class="top"><h1>Xếp vali</h1><span class="count">${list.length ? list.length + ' chuyến' : ''}</span></div>
-    <button class="btn block" data-act="trip-new" style="margin-bottom:18px">${ICON.plus} Chuyến đi mới</button>
+    <div class="duo">
+      <button class="btn" data-act="trip-new">${ICON.plus} Chuyến đi mới</button>
+      <button class="btn ghost" data-act="ess-template">Đồ dùng của tôi</button>
+    </div>
     ${list.length ? list.map((t) => {
       const tt = tripTotals(t);
       const pct = tt && tt.total ? Math.round((tt.done / tt.total) * 100) : 0;
@@ -1353,11 +1359,40 @@ function renderPlan(t) {
     <button class="btn ghost block" data-act="trip-add-item" style="margin:-8px 0 18px">${ICON.plus} Thêm món từ tủ đồ</button>
     ${Object.entries(groups).map(([g, list]) => `
       <div class="group-title">${esc(g)}</div>
-      <div class="list checks">${list.map((e) => row('e:' + e.id, e.name, '', '', `data-rm-ess="${e.id}"`)).join('')}</div>`).join('')}
-    <div class="search" style="margin-top:-6px">
-      <input type="text" id="ess-new" placeholder="Thêm đồ dùng khác, ví dụ: máy ảnh" autocomplete="off" enterkeyhint="done">
+      <div class="list checks">${list.map((e) => row('e:' + e.id, e.name, '', '', `data-rm-ess="${e.id}"`)).join('')}
+        ${S.essOpen === g ? essAddBox(false) : `<button class="ess-open" data-ess-open="${esc(g)}">${ICON.plus} Thêm vào ${esc(g)}</button>`}
+      </div>`).join('')}
+    ${S.essOpen === '__new__' ? `<div class="group-title">Nhóm mới</div><div class="list checks">${essAddBox(true)}</div>`
+      : '<button class="btn ghost block" data-ess-open="__new__" style="margin-bottom:10px">' + ICON.plus + ' Tạo nhóm mới</button>'}
+    <p class="note">Bấm ✕ chỉ bỏ món khỏi chuyến này. Muốn sửa danh sách cho mọi chuyến sau, vào <button class="link" data-act="ess-template">Đồ dùng của tôi</button>.</p>`;
+}
+
+function essAddBox(newGroup) {
+  return `<div class="ess-add">
+    ${newGroup ? '<input type="text" id="ess-group" placeholder="Tên nhóm, ví dụ: Đồ cho con" autocomplete="off" enterkeyhint="next">' : ''}
+    <div class="search" style="margin:0">
+      <input type="text" id="ess-new" placeholder="${newGroup ? 'Món đầu tiên' : 'Tên món, ví dụ: máy ảnh'}" autocomplete="off" enterkeyhint="done">
       <button class="btn" data-act="ess-add" style="height:42px">Thêm</button>
-    </div>`;
+    </div>
+    <div class="ess-opts">
+      <button class="chip ${S.essRemember ? 'on' : ''}" data-act="ess-remember">${S.essRemember ? '✓ ' : ''}Nhớ cho các chuyến sau</button>
+      <button class="link" data-act="ess-cancel">Hủy</button>
+    </div>
+  </div>`;
+}
+
+const essTemplate = () => S.essT || BASE_ESSENTIALS;
+async function saveEssTemplate(t) {
+  S.essT = t;
+  await db.setSetting('essTemplate', t);
+}
+// Thêm một món vào danh sách của tôi (không trùng)
+async function rememberEss(group, name) {
+  const t = essTemplate().map((g) => ({ group: g.group, names: [...g.names] }));
+  let g = t.find((x) => x.group === group);
+  if (!g) t.push((g = { group, names: [] }));
+  if (!g.names.some((n) => n.toLowerCase() === name.toLowerCase())) g.names.push(name);
+  await saveEssTemplate(t);
 }
 
 function buildPlan(t) {
@@ -1369,7 +1404,7 @@ function buildPlan(t) {
   t.planStale = false;
   if (!t.essentials) {
     const rainy = t.days.some((d) => d.w && d.w.rain >= 50);
-    t.essentials = defaultEssentials(t.days.length, rainy, t.days.some((d) => d.occ.includes('dibien')));
+    t.essentials = defaultEssentials(t.days.length, rainy, t.days.some((d) => d.occ.includes('dibien')), essTemplate());
   }
 }
 
@@ -1378,7 +1413,8 @@ async function tripClick(t) {
   if (t.dataset.trip) { S.tripId = t.dataset.trip; render(); window.scrollTo(0, 0); const tr = getTrip(); if (tr && !tr.days.some((d) => d.w)) loadTripWeather(tr); return true; }
   switch (t.dataset.act) {
     case 'trip-new': openNewTrip(); return true;
-    case 'trip-back': S.tripId = null; render(); window.scrollTo(0, 0); return true;
+    case 'ess-template': openEssEdit(); return true;
+    case 'trip-back': S.tripId = null; S.essOpen = null; render(); window.scrollTo(0, 0); return true;
   }
   if (!trip) return false;
   if (t.dataset.dw) {
@@ -1411,6 +1447,13 @@ async function tripClick(t) {
     if (tt.total && tt.done === tt.total) toast('Đã xếp đủ, không sót món nào!');
     return true;
   }
+  if (t.dataset.essOpen) {
+    S.essOpen = t.dataset.essOpen;
+    S.essRemember = true;
+    render();
+    document.getElementById(S.essOpen === '__new__' ? 'ess-group' : 'ess-new')?.focus();
+    return true;
+  }
   if (t.dataset.rmEss) {
     trip.essentials = trip.essentials.filter((e) => e.id !== t.dataset.rmEss);
     delete trip.packed['e:' + t.dataset.rmEss];
@@ -1435,6 +1478,8 @@ async function tripClick(t) {
       return true;
     }
     case 'ess-add': addEssential(trip); return true;
+    case 'ess-remember': S.essRemember = !S.essRemember; t.classList.toggle('on', S.essRemember); t.textContent = (S.essRemember ? '✓ ' : '') + 'Nhớ cho các chuyến sau'; return true;
+    case 'ess-cancel': S.essOpen = null; render(); return true;
     case 'trip-add-item': openTripAdd(); return true;
     case 'trip-delete':
       if (!confirm(`Xóa chuyến "${trip.name}"? Đồ trong tủ vẫn giữ nguyên.`)) return true;
@@ -1448,16 +1493,130 @@ async function tripClick(t) {
 
 async function addEssential(trip) {
   const inp = document.getElementById('ess-new');
-  const name = inp && inp.value.trim();
-  if (!name) return;
-  trip.essentials.push({ id: 'u' + uid(), group: 'Thêm của bạn', name });
+  const name = inp && inp.value.trim().replace(/\s+/g, ' ');
+  let group = S.essOpen;
+  if (group === '__new__') {
+    group = (document.getElementById('ess-group')?.value || '').trim().replace(/\s+/g, ' ');
+    if (!group) { toast('Bạn đặt tên cho nhóm mới nhé'); document.getElementById('ess-group')?.focus(); return; }
+  }
+  if (!group) return;
+  if (!name) { inp?.focus(); return; }
+  if (trip.essentials.some((e) => e.group === group && e.name.toLowerCase() === name.toLowerCase())) { toast('Món này đã có trong nhóm'); return; }
+  trip.essentials.push({ id: 'u' + uid(), group, name });
+  if (S.essRemember) await rememberEss(group, name);
   await saveTrip(trip);
+  S.essOpen = group; // giữ ô mở để thêm tiếp món khác vào cùng nhóm
   render();
+  toast(S.essRemember ? 'Đã thêm, các chuyến sau cũng có món này' : 'Đã thêm cho chuyến này');
   document.getElementById('ess-new')?.focus();
 }
 $app.addEventListener('keydown', (ev) => {
-  if (ev.key === 'Enter' && ev.target.id === 'ess-new') { ev.preventDefault(); const tr = getTrip(); if (tr) addEssential(tr); }
+  if (ev.key !== 'Enter') return;
+  if (ev.target.id === 'ess-group') { ev.preventDefault(); document.getElementById('ess-new')?.focus(); }
+  if (ev.target.id === 'ess-new') { ev.preventDefault(); const tr = getTrip(); if (tr) addEssential(tr); }
 });
+
+// ================== Đồ dùng của tôi (danh sách gốc cho mọi chuyến sau) ==================
+let EE = null; // bản đang sửa
+
+function openEssEdit() {
+  EE = essTemplate().map((g) => ({ group: g.group, names: [...g.names] }));
+  showSheet('ess-edit');
+  renderEssEdit();
+}
+
+function renderEssEdit(focus) {
+  if (!EE) return;
+  const scroll = document.querySelector('#sheet .body')?.scrollTop || 0;
+  $sheet.innerHTML = `
+    <div class="panel tall" role="dialog" aria-modal="true" aria-labelledby="ee-title">
+      <header><button data-act="close">Xong</button><h2 id="ee-title">Đồ dùng của tôi</h2><span style="width:64px"></span></header>
+      <div class="body">
+        <p class="note" style="margin:0 0 6px">Chuyến đi mới sẽ có sẵn các món dưới đây. Những chuyến đã tạo vẫn giữ danh sách cũ.</p>
+        <p class="note" style="margin:0 0 6px">App vẫn tự thêm ô hoặc áo mưa khi trời mưa, khăn khi có lịch đi biển, bột giặt khi đi từ 5 ngày. Số đồ lót và tất được tính theo số ngày.</p>
+        ${EE.map((g, gi) => `
+          <div class="ee-head"><span class="group-title">${esc(g.group)}</span><button class="link danger" data-tg-del="${gi}">Xóa nhóm</button></div>
+          <div class="list checks">
+            ${g.names.map((n, ii) => `<div class="check"><span class="lbl"><span>${esc(n)}</span></span><button class="rm" data-ti-del="${gi}:${ii}" aria-label="Xóa ${esc(n)}">✕</button></div>`).join('')}
+            <div class="ess-add"><div class="search" style="margin:0">
+              <input type="text" data-tg-input="${gi}" placeholder="Thêm vào ${esc(g.group)}" autocomplete="off" enterkeyhint="done">
+              <button class="btn" data-tg-add="${gi}" style="height:42px">Thêm</button>
+            </div></div>
+          </div>`).join('')}
+        <div class="group-title">Nhóm mới</div>
+        <div class="search">
+          <input type="text" id="tg-new" placeholder="Tên nhóm, ví dụ: Đồ cho con" autocomplete="off" enterkeyhint="done">
+          <button class="btn" data-act="tg-new" style="height:42px">Tạo</button>
+        </div>
+        <button class="btn ghost block" data-act="tg-reset" style="margin-top:18px">Quay về danh sách gốc của app</button>
+      </div>
+    </div>`;
+  const body = document.querySelector('#sheet .body');
+  if (body) body.scrollTop = scroll;
+  if (focus) focus();
+}
+
+async function essEditAdd(gi) {
+  const inp = $sheet.querySelector(`[data-tg-input="${gi}"]`);
+  const name = (inp?.value || '').trim().replace(/\s+/g, ' ');
+  if (!name) { inp?.focus(); return; }
+  const g = EE[gi];
+  if (g.names.some((n) => n.toLowerCase() === name.toLowerCase())) { toast('Món này đã có trong nhóm'); return; }
+  g.names.push(name);
+  await saveEssTemplate(EE.map((x) => ({ group: x.group, names: [...x.names] })));
+  renderEssEdit(() => $sheet.querySelector(`[data-tg-input="${gi}"]`)?.focus());
+}
+
+async function essEditNewGroup() {
+  const inp = document.getElementById('tg-new');
+  const name = (inp?.value || '').trim().replace(/\s+/g, ' ');
+  if (!name) { inp?.focus(); return; }
+  if (EE.some((g) => g.group.toLowerCase() === name.toLowerCase())) { toast('Đã có nhóm tên này'); return; }
+  EE.push({ group: name, names: [] });
+  await saveEssTemplate(EE.map((x) => ({ group: x.group, names: [...x.names] })));
+  const gi = EE.length - 1;
+  renderEssEdit(() => $sheet.querySelector(`[data-tg-input="${gi}"]`)?.focus());
+}
+
+async function essEditClick(ev) {
+  if (ev.target === $sheet) { EE = null; hideSheet(); render(); return; }
+  const t = ev.target.closest('button');
+  if (!t || !EE) return;
+  if (t.dataset.tgAdd !== undefined) return essEditAdd(+t.dataset.tgAdd);
+  if (t.dataset.tiDel) {
+    const [gi, ii] = t.dataset.tiDel.split(':').map(Number);
+    EE[gi].names.splice(ii, 1);
+    await saveEssTemplate(EE.map((x) => ({ group: x.group, names: [...x.names] })));
+    renderEssEdit();
+    return;
+  }
+  if (t.dataset.tgDel !== undefined) {
+    const g = EE[+t.dataset.tgDel];
+    if (g.names.length && !confirm(`Xóa nhóm "${g.group}" cùng ${g.names.length} món trong nhóm?`)) return;
+    EE.splice(+t.dataset.tgDel, 1);
+    await saveEssTemplate(EE.map((x) => ({ group: x.group, names: [...x.names] })));
+    renderEssEdit();
+    return;
+  }
+  switch (t.dataset.act) {
+    case 'close': EE = null; hideSheet(); render(); break;
+    case 'tg-new': essEditNewGroup(); break;
+    case 'tg-reset':
+      if (!confirm('Quay về danh sách gốc của app? Các món bạn tự thêm vào danh sách sẽ mất (các chuyến đã tạo không bị ảnh hưởng).')) break;
+      S.essT = null;
+      await db.setSetting('essTemplate', null);
+      EE = BASE_ESSENTIALS.map((g) => ({ group: g.group, names: [...g.names] }));
+      renderEssEdit();
+      toast('Đã quay về danh sách gốc');
+      break;
+  }
+}
+$sheet.addEventListener('keydown', (ev) => {
+  if (sheetMode !== 'ess-edit' || ev.key !== 'Enter') return;
+  if (ev.target.dataset.tgInput !== undefined) { ev.preventDefault(); essEditAdd(+ev.target.dataset.tgInput); }
+  else if (ev.target.id === 'tg-new') { ev.preventDefault(); essEditNewGroup(); }
+});
+
 
 // Thêm món ngoài gợi ý, ví dụ một áo dự phòng
 function openTripAdd() {
@@ -1578,6 +1737,7 @@ $restorePicker.addEventListener('change', async () => {
     S.items = await db.all('items');
     S.outfits = await db.all('outfits');
     S.trips = await db.all('trips');
+    S.essT = await db.getSetting('essTemplate', null);
     say(`Đã khôi phục ${c.items} món, ${c.outfits} bộ phối, ${c.trips} chuyến đi.`);
     toast('Khôi phục xong');
   } catch (e) {
@@ -1684,6 +1844,7 @@ $app.addEventListener('input', (ev) => {
 $sheet.addEventListener('click', (ev) => {
   if (sheetMode === 'trip-new') return newTripClick(ev);
   if (sheetMode === 'trip-add') return tripAddClick(ev);
+  if (sheetMode === 'ess-edit') return essEditClick(ev);
   if (sheetMode === 'outfit') return outfitClick(ev);
   if (sheetMode === 'tryon') return tryOnClick(ev);
   if (sheetMode === 'suggest') return suggestClick(ev);
@@ -1723,6 +1884,7 @@ $picker.addEventListener('change', () => onPicked($picker.files[0]));
     S.trips = await db.all('trips');
     if (isStandalone()) { try { navigator.storage.persist(); } catch {} }
     S.autoBg = await db.getSetting('autoBg', true);
+    S.essT = await db.getSetting('essTemplate', null);
   } catch (e) {
     console.error(e);
     $app.innerHTML = '<div class="empty"><h2>Không mở được kho dữ liệu</h2><p>Nếu bạn đang ở chế độ duyệt web riêng tư, hãy mở lại bằng tab thường.</p></div>';

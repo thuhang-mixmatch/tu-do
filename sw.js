@@ -1,6 +1,6 @@
 // Giữ một bản app trong máy để mở được cả khi không có mạng (ví dụ trên máy bay).
 // Mỗi lần sửa app, tăng số phiên bản dưới đây để điện thoại tải bản mới.
-const VERSION = 'tu-do-v4';
+const VERSION = 'tu-do-v5';
 const LIB_CACHE = 'tu-do-thu-vien';
 const SHELL = [
   './', 'index.html', 'css/style.css', 'manifest.webmanifest',
