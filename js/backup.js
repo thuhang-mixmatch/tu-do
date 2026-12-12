@@ -15,13 +15,14 @@ async function dataUrlToBlob(url) {
 }
 
 export async function makeBackup(onProgress) {
-  const [items, rawOutfits, trips, body] = await Promise.all([db.all('items'), db.all('outfits'), db.all('trips'), db.getSetting('bodyPhoto', null)]);
+  const [items, rawOutfits, trips, body, wears] = await Promise.all([db.all('items'), db.all('outfits'), db.all('trips'), db.getSetting('bodyPhoto', null), db.all('wears')]);
   // Ảnh thử lên người của từng bộ phối và ảnh toàn thân cũng được đổi sang chữ để nằm trong file
   const outfits = [];
   for (const o of rawOutfits) outfits.push(o.tryon ? { ...o, tryon: await blobToDataUrl(o.tryon) } : o);
   const parts = [
-    `{"app":"tu-do","version":1,"createdAt":${Date.now()},"counts":${JSON.stringify({ items: items.length, outfits: outfits.length, trips: trips.length })},`,
+    `{"app":"tu-do","version":1,"createdAt":${Date.now()},"counts":${JSON.stringify({ items: items.length, outfits: outfits.length, trips: trips.length, wears: wears.length })},`,
     `"body":${JSON.stringify(body ? await blobToDataUrl(body) : null)},"essTemplate":${JSON.stringify(await db.getSetting('essTemplate', null))},`,
+    `"homePlace":${JSON.stringify(await db.getSetting('homePlace', null))},"wears":${JSON.stringify(wears)},`,
     `"outfits":${JSON.stringify(outfits)},"trips":${JSON.stringify(trips)},"items":[`,
   ];
   for (let i = 0; i < items.length; i++) {
@@ -66,4 +67,6 @@ export async function restoreBackup(data, onProgress) {
   if (data.body) await db.setSetting('bodyPhoto', await dataUrlToBlob(data.body));
   if (Array.isArray(data.essTemplate)) await db.setSetting('essTemplate', data.essTemplate);
   for (const t of data.trips || []) await db.put('trips', t);
+  for (const w of data.wears || []) await db.put('wears', w);
+  if (data.homePlace) await db.setSetting('homePlace', data.homePlace);
 }

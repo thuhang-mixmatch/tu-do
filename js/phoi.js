@@ -114,7 +114,7 @@ function pick(pool, score) {
  * items: danh sách món. opts: { occ, weather, count, avoid: [chuỗi khóa bộ đã gợi ý] }
  * Trả về [{ parts, reason, key }]
  */
-export function suggestRules(items, { occ = '', weather = '', count = 3, avoid = [], preferColors = new Set(), avoidColors = new Set() } = {}) {
+export function suggestRules(items, { occ = '', weather = '', count = 3, avoid = [], preferColors = new Set(), avoidColors = new Set(), bonus = null } = {}) {
   const ok = (it) => fitScore(it, occ, weather) > -2 && !(it.colors || []).some((c) => avoidColors.has(c));
   const likes = (it) => ((it.colors || []).some((c) => preferColors.has(c)) ? 1.5 : 0);
   const pools = {};
@@ -123,7 +123,7 @@ export function suggestRules(items, { occ = '', weather = '', count = 3, avoid =
     const slot = SLOT_OF[it.cat];
     if (slot && ok(it)) pools[slot].push(it);
   }
-  const fs = (it) => fitScore(it, occ, weather) + likes(it);
+  const fs = (it) => fitScore(it, occ, weather) + likes(it) + (bonus ? bonus(it) : 0);
 
   // Phần chính: đầm, hoặc áo + quần/váy
   const bases = [];

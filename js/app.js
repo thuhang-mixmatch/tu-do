@@ -7,6 +7,10 @@ import {
   TRIP_OCC, daysBetween, dayLabel, isoDate, tempToWeather, wmoText, searchPlace, fetchWeather,
   planTrip, setNeedLabel, alternative, packedItems, defaultEssentials, BASE_ESSENTIALS,
 } from './vali.js';
+import {
+  STATUS, statusName, readyNow, readyForTrip, pickInto, addInto, cloneParts, todayIso, daysFrom, defaultOcc,
+  wearIndex, recencyBonus, HANOI, fetchToday, computeStats,
+} from './homnay.js';
 
 // ================== Danh mục ==================
 export const CATS = [
@@ -60,12 +64,15 @@ const occName = nameIn(OCCASIONS);
 
 // ================== Trạng thái ==================
 const S = {
-  tab: 'closet',
+  tab: 'today',
+  tv: 'today', // trang con của tab Hôm nay: today | cal | stats
+  calMonth: null, // tháng đang xem trên lịch, dạng 'YYYY-MM'
+  wears: [], // các ngày đã ghi đồ mặc
   items: [],
   cat: 'all',
   q: '',
   showFilter: false,
-  f: { colors: new Set(), weather: new Set(), occ: new Set() },
+  f: { colors: new Set(), weather: new Set(), occ: new Set(), status: new Set() },
   autoBg: true,
   outfits: [],
   ocat: 'all', // lọc bộ phối theo dịp
@@ -164,7 +171,7 @@ function trim(img) {
 
 // ================== Lọc ==================
 function filterCount() {
-  return S.f.colors.size + S.f.weather.size + S.f.occ.size;
+  return S.f.colors.size + S.f.weather.size + S.f.occ.size + S.f.status.size;
 }
 function matches(item, ignoreCat) {
   if (!ignoreCat && S.cat !== 'all' && item.cat !== S.cat) return false;
@@ -173,6 +180,7 @@ function matches(item, ignoreCat) {
     if (!norm(S.q).split(/\s+/).every((w) => hay.includes(w))) return false;
   }
   const any = (set, arr) => set.size === 0 || (arr || []).some((v) => set.has(v));
+  if (S.f.status.size && !S.f.status.has(item.status || '')) return false;
   return any(S.f.colors, item.colors) && any(S.f.weather, item.weather) && any(S.f.occ, item.occ);
 }
 
@@ -186,7 +194,8 @@ const ICON = {
 
 function render() {
   document.querySelectorAll('#tabbar button').forEach((b) => b.classList.toggle('on', b.dataset.tab === S.tab));
-  if (S.tab === 'closet') renderCloset();
+  if (S.tab === 'today') renderToday();
+  else if (S.tab === 'closet') renderCloset();
   else if (S.tab === 'outfits') renderOutfits();
   else if (S.tab === 'trips') renderTrips();
   else renderSettings();
@@ -251,8 +260,9 @@ function renderClosetBody() {
     body = `<div class="grid" style="margin-top:4px">${list.map(card).join('')}</div>`;
   }
 
+  const activeF = [...S.f.status].map(statusName).concat([...S.f.colors].map(colorName), [...S.f.weather].map(weatherName), [...S.f.occ].map(occName));
   body0.innerHTML = `
-    ${S.showFilter ? filterPanel() : ''}
+    ${S.showFilter ? filterPanel() : activeF.length ? `<button class="chip on" data-act="clear-filter" style="margin-bottom:12px">Đang lọc: ${esc(activeF.join(', '))} ✕</button>` : ''}
     <div class="chips scroll">
       <button class="chip ${S.cat === 'all' ? 'on' : ''}" data-cat="all">Tất cả <small>${allCount}</small></button>
       ${CATS.filter((c) => counts[c.id]).map((c) => `<button class="chip ${S.cat === c.id ? 'on' : ''}" data-cat="${c.id}">${c.name} <small>${counts[c.id]}</small></button>`).join('')}
@@ -263,7 +273,7 @@ function renderClosetBody() {
 function card(item) {
   const cut = item.useCutout && item.cutout;
   return `<button class="card" data-edit="${item.id}">
-    <div class="ph ${cut ? '' : 'nopad'}"><img src="${imgUrl(item)}" alt="" class="${cut ? '' : 'full'}" loading="lazy"></div>
+    <div class="ph ${cut ? '' : 'nopad'} ${item.status ? 'away' : ''}"><img src="${imgUrl(item)}" alt="" class="${cut ? '' : 'full'}" loading="lazy">${item.status ? `<span class="badge">${statusName(item.status)}</span>` : ''}</div>
     <div class="nm">${esc(item.name)}</div>
   </button>`;
 }
@@ -274,6 +284,7 @@ function filterPanel() {
     <div class="field"><span class="lbl">Màu</span><div class="swatches">${COLORS.map((c) => `<button class="swatch ${S.f.colors.has(c.id) ? 'on' : ''}" data-f="colors" data-v="${c.id}"><i style="background:${c.css}"></i>${c.name}</button>`).join('')}</div></div>
     <div class="field"><span class="lbl">Thời tiết</span>${chipRow('weather', WEATHER)}</div>
     <div class="field"><span class="lbl">Dịp</span>${chipRow('occ', OCCASIONS)}</div>
+    <div class="field"><span class="lbl">Tình trạng</span>${chipRow('status', STATUS)}</div>
     ${filterCount() ? '<div class="field"><button class="btn ghost block" data-act="clear-filter">Bỏ tất cả bộ lọc</button></div>' : ''}
   </div>`;
 }
@@ -344,7 +355,10 @@ async function renderSettings() {
 function openEditor(item) {
   E = item
     ? { ...item, colors: new Set(item.colors), weather: new Set(item.weather), occ: new Set(item.occ), isNew: false, busy: false, msg: '' }
-    : { id: null, isNew: true, original: null, cutout: null, useCutout: false, name: '', cat: S.cat !== 'all' ? S.cat : '', colors: new Set(), weather: new Set(), occ: new Set(), wrinkle: false, note: '', busy: false, msg: '' };
+    : { id: null, isNew: true, original: null, cutout: null, useCutout: false, name: '', cat: S.cat !== 'all' ? S.cat : '', colors: new Set(), weather: new Set(), occ: new Set(), wrinkle: false, note: '', status: '', busy: false, msg: '' };
+  E.status = E.status || '';
+  const wi = item ? wearIndex(S.wears).get(item.id) : null;
+  const wornToday = item && partIds((todayWear() || {}).parts || {}).includes(item.id);
   const chipRow = (group, arr) => `<div class="chips">${arr.map((o) => `<button class="chip ${E[group].has(o.id) ? 'on' : ''}" data-e="${group}" data-v="${o.id}">${o.name}</button>`).join('')}</div>`;
   $sheet.innerHTML = `
     <div class="panel" role="dialog" aria-modal="true" aria-labelledby="ed-title">
@@ -355,11 +369,16 @@ function openEditor(item) {
       </header>
       <div class="body">
         <div id="photo-area"></div>
+        ${E.isNew ? '' : `<div class="wear-line">
+          <span>${wi ? `Đã mặc <b>${wi.count} lần</b> · lần cuối ${wi.last === todayIso() ? 'hôm nay' : shortDate(wi.last)}` : 'Chưa ghi lần mặc nào'}</span>
+          <button class="chip ${wornToday ? 'on' : ''}" data-act="wear-item" ${wornToday ? 'disabled' : ''}>${wornToday ? '✓ Mặc hôm nay' : 'Mặc hôm nay'}</button>
+        </div>`}
         <div class="field"><label for="ed-name">Tên món</label><input type="text" id="ed-name" placeholder="Ví dụ: Sơ mi trắng cổ đức" value="${esc(E.name)}"></div>
         <div class="field"><span class="lbl">Loại</span><div class="chips">${CATS.map((c) => `<button class="chip ${E.cat === c.id ? 'on' : ''}" data-ecat="${c.id}">${c.name}</button>`).join('')}</div></div>
         <div class="field"><span class="lbl">Màu <span class="hint">(chọn một hoặc nhiều)</span></span><div class="swatches">${COLORS.map((c) => `<button class="swatch ${E.colors.has(c.id) ? 'on' : ''}" data-e="colors" data-v="${c.id}"><i style="background:${c.css}"></i>${c.name}</button>`).join('')}</div></div>
         <div class="field"><span class="lbl">Mặc khi</span>${chipRow('weather', WEATHER)}</div>
         <div class="field"><span class="lbl">Hợp với dịp</span>${chipRow('occ', OCCASIONS)}</div>
+        <div class="field"><span class="lbl">Tình trạng <span class="hint">(món không sẵn sàng sẽ không được gợi ý)</span></span><div class="chips">${[{ id: '', name: 'Sẵn sàng' }, ...STATUS].map((o) => `<button class="chip ${E.status === o.id ? 'on' : ''}" data-estatus="${o.id}">${o.name}</button>`).join('')}</div></div>
         <div class="field"><div class="switch-row"><span>Chất liệu dễ nhăn<small>Để lúc xếp vali app nhắc bạn cuộn hoặc treo</small></span><button class="switch ${E.wrinkle ? 'on' : ''}" data-act="toggle-wrinkle" aria-label="Dễ nhăn"></button></div></div>
         <div class="field"><label for="ed-note">Ghi chú</label><textarea id="ed-note" placeholder="Ví dụ: mua ở Đà Lạt, hợp với chân váy đen">${esc(E.note)}</textarea></div>
         <div class="actions">
@@ -480,6 +499,7 @@ async function saveEditor() {
     occ: [...E.occ],
     wrinkle: !!E.wrinkle,
     note: E.note.trim(),
+    status: E.status || '',
     original: E.original,
     cutout: E.cutout || null,
     useCutout: !!(E.useCutout && E.cutout),
@@ -496,6 +516,7 @@ async function saveEditor() {
   if (i >= 0) S.items[i] = item; else S.items.push(item);
   const isNew = E.isNew;
   E.busy = false;
+  TD.results = []; TD.avoid = [];
   closeEditor();
   render();
   toast(isNew ? 'Đã thêm vào tủ đồ' : 'Đã lưu thay đổi');
@@ -629,18 +650,8 @@ function renderBuilder() {
 function togglePart(id) {
   const it = getItem(id);
   if (!it) return;
-  const slot = SLOT_OF[it.cat];
-  const p = O.parts;
-  if (slot === 'acc') {
-    const i = p.acc.indexOf(id);
-    if (i >= 0) p.acc.splice(i, 1);
-    else if (p.acc.length >= MAX_ACC) return toast(`Mỗi bộ tối đa ${MAX_ACC} phụ kiện`);
-    else p.acc.push(id);
-  } else {
-    p[slot] = p[slot] === id ? null : id;
-    if (slot === 'dress' && p.dress) { p.top = null; p.bottom = null; }
-    if ((slot === 'top' || slot === 'bottom') && p[slot]) p.dress = null;
-  }
+  const err = pickInto(O.parts, it);
+  if (err) return toast(err);
   renderBuilder();
 }
 
@@ -1002,7 +1013,7 @@ function runQuick() {
   const weather = G.weather || ctx.weather;
   const avoidColors = new Set([...prof.avoid, ...ctx.avoid]);
   const preferColors = new Set([...prof.prefer, ...ctx.prefer].filter((c) => !avoidColors.has(c)));
-  const res = suggestRules(S.items, { occ, weather, count: 3, avoid: G.avoid, preferColors, avoidColors });
+  const res = suggestRules(S.items.filter(readyNow), { occ, weather, count: 3, avoid: G.avoid, preferColors, avoidColors, bonus: recencyBonus(wearIndex(S.wears), todayIso()) });
   G.lastAi = false;
   G.results = res.map((r) => ({ ...r, name: '', saved: false }));
   G.avoid.push(...res.map((r) => r.key));
@@ -1026,7 +1037,7 @@ async function runAi() {
   G.resultOcc = G.occ || ctx.occ; G.resultWeather = G.weather || ctx.weather;
   G.busy = true; G.msg = 'AI đang chọn đồ cho bạn…'; G.msgWarn = false;
   renderResults();
-  const list = S.items.map((i) => ({
+  const list = S.items.filter(readyNow).map((i) => ({
     id: i.id, vi_tri: SLOT_OF[i.cat], loai: catName(i.cat), ten: i.name,
     mau: (i.colors || []).map(colorName), thoi_tiet: (i.weather || []).map(weatherName), dip: (i.occ || []).map(occName),
     ...(i.note ? { ghi_chu: i.note } : {}),
@@ -1398,7 +1409,7 @@ async function rememberEss(group, name) {
 function buildPlan(t) {
   const needs = t.days.flatMap((d) => d.occ.map((occ) => ({ date: d.date, occ, weather: d.weather })));
   const coolEvening = t.days.some((d) => (d.w && d.w.tmin < 18) || d.weather === 'lanh');
-  const plan = planTrip(S.items, needs, { sleep: t.sleep, coolEvening });
+  const plan = planTrip(S.items.filter(readyForTrip), needs, { sleep: t.sleep, coolEvening });
   plan.added = (t.plan && t.plan.added) || [];
   t.plan = plan;
   t.planStale = false;
@@ -1434,7 +1445,7 @@ async function tripClick(t) {
     await saveTrip(trip); render(); return true;
   }
   if (t.dataset.alt) {
-    const ok = alternative(S.items, trip.plan, +t.dataset.alt);
+    const ok = alternative(S.items.filter(readyForTrip), trip.plan, +t.dataset.alt);
     if (!ok) toast('Không còn cách phối khác cho dịp này');
     await saveTrip(trip); render(); return true;
   }
@@ -1664,7 +1675,7 @@ function backupBox() {
     <button class="btn block" data-act="backup-save">Lưu file sao lưu</button>
     <small style="margin-top:8px">Trên iPhone, chọn <b>Lưu vào Tệp</b> rồi chọn iCloud Drive để file không mất khi đổi máy.</small>`;
   return `<button class="btn block" data-act="backup-make">Tạo bản sao lưu</button>
-    <small style="margin-top:8px">Gồm toàn bộ ảnh, bộ phối (kể cả ảnh thử lên người) và chuyến đi. Không gồm mã khóa AI.</small>`;
+    <small style="margin-top:8px">Gồm toàn bộ ảnh, bộ phối (kể cả ảnh thử lên người), chuyến đi và lịch đã mặc. Không gồm mã khóa AI.</small>`;
 }
 function refreshBackupBox() {
   const el = document.getElementById('backup-box');
@@ -1730,14 +1741,17 @@ $restorePicker.addEventListener('change', async () => {
   let data;
   try { data = await readBackup(file); } catch (e) { say(e.message, true); return; }
   const c = data.counts || { items: data.items.length, outfits: (data.outfits || []).length, trips: (data.trips || []).length };
+  c.wears = (data.wears || []).length;
   const when = data.createdAt ? new Date(data.createdAt).toLocaleDateString('vi-VN') : '';
-  if (!confirm(`File sao lưu ${when ? 'ngày ' + when + ' ' : ''}có ${c.items} món, ${c.outfits} bộ phối, ${c.trips} chuyến đi.\nKhôi phục vào app? Dữ liệu đang có vẫn được giữ.`)) return;
+  if (!confirm(`File sao lưu ${when ? 'ngày ' + when + ' ' : ''}có ${c.items} món, ${c.outfits} bộ phối, ${c.trips} chuyến đi${c.wears ? `, ${c.wears} ngày đã ghi đồ mặc` : ''}.\nKhôi phục vào app? Dữ liệu đang có vẫn được giữ.`)) return;
   try {
     await restoreBackup(data, (i, n) => say(`Đang khôi phục ảnh ${i}/${n}…`));
     S.items = await db.all('items');
     S.outfits = await db.all('outfits');
     S.trips = await db.all('trips');
+    S.wears = await db.all('wears');
     S.essT = await db.getSetting('essTemplate', null);
+    TD.place = null; TD.results = [];
     say(`Đã khôi phục ${c.items} món, ${c.outfits} bộ phối, ${c.trips} chuyến đi.`);
     toast('Khôi phục xong');
   } catch (e) {
@@ -1764,6 +1778,445 @@ async function renderBanner() {
   if (document.getElementById('closet-banner') === el) el.innerHTML = html;
 }
 
+// ================== Ghi lại đồ đã mặc ==================
+const wearOf = (date) => S.wears.find((w) => w.date === date);
+const todayWear = () => wearOf(todayIso());
+const mainId = (p) => p.dress || p.top || p.bottom || partIds(p)[0];
+
+async function saveWear(date, parts, outfitId = null) {
+  if (!partIds(parts).length) return deleteWear(date);
+  const w = { id: date, date, parts: cloneParts(parts), outfitId, updatedAt: Date.now() };
+  await db.put('wears', w);
+  const i = S.wears.findIndex((x) => x.id === date);
+  if (i >= 0) S.wears[i] = w; else S.wears.push(w);
+  return w;
+}
+async function deleteWear(date) {
+  await db.del('wears', date);
+  S.wears = S.wears.filter((x) => x.id !== date);
+}
+// Nút "Mặc hôm nay" trong bảng sửa món: thêm món vào bộ của hôm nay
+async function wearItemToday(id, btn) {
+  const it = getItem(id);
+  if (!it) return;
+  const w = todayWear();
+  const p = cloneParts(w && w.parts);
+  addInto(p, it);
+  await saveWear(todayIso(), p, null);
+  btn.classList.add('on'); btn.disabled = true; btn.textContent = '✓ Mặc hôm nay';
+  TD.results = [];
+  toast('Đã ghi vào lịch hôm nay');
+}
+async function setStatus(ids, status) {
+  let n = 0;
+  for (const id of ids) {
+    const it = getItem(id);
+    if (!it || (it.status || '') === status) continue;
+    it.status = status;
+    await db.put('items', it);
+    n++;
+  }
+  return n;
+}
+
+// ================== Hôm nay ==================
+const TD = { forDate: '', occ: '', weather: '', place: null, wx: null, wxDate: '', wxState: '', results: [], avoid: [], msg: '' };
+const tdOcc = () => TD.occ || defaultOcc(todayIso());
+const tdWeather = () => TD.weather || (TD.wx ? tempToWeather(TD.wx.tmax) : '');
+const placeKey = (p) => `${p.lat},${p.lon}`;
+
+async function loadTodayWeather(force) {
+  const today = todayIso();
+  if (!TD.place) TD.place = (await db.getSetting('homePlace', null)) || HANOI;
+  if (!force && TD.wxDate === today && TD.wx) return;
+  const pk = placeKey(TD.place);
+  const cache = await db.getSetting('todayWx', null);
+  if (!force && cache && cache.date === today && cache.pk === pk) {
+    TD.wx = cache.data; TD.wxDate = today; TD.wxState = '';
+  } else {
+    TD.wxState = 'loading';
+    if (S.tab === 'today' && S.tv === 'today' && sheetMode === null) render();
+    try {
+      TD.wx = await fetchToday(TD.place);
+      TD.wxDate = today; TD.wxState = '';
+      await db.setSetting('todayWx', { date: today, pk, data: TD.wx });
+    } catch (e) {
+      console.error(e);
+      TD.wx = null; TD.wxState = 'error';
+    }
+  }
+  if (!TD.weather) { TD.results = []; TD.avoid = []; TD.msg = ''; } // có thời tiết rồi thì gợi ý lại cho khớp
+  if (S.tab === 'today' && S.tv === 'today' && sheetMode === null) render();
+}
+
+function suggestToday(retry) {
+  const today = todayIso();
+  const occ = tdOcc(), weather = tdWeather();
+  const idx = wearIndex(S.wears);
+  const ready = S.items.filter(readyNow);
+  const readyIds = new Set(ready.map((i) => i.id));
+  const keyOf = (p) => partIds(p).sort().join('|');
+  const avoid = new Set(TD.avoid);
+  const res = [];
+  // Ưu tiên một bộ bạn đã lưu: hợp dịp, hợp trời, đủ đồ sẵn sàng, lâu chưa mặc
+  const lastOf = (o) => S.wears.filter((w) => w.outfitId === o.id).map((w) => w.date).sort().pop() || '';
+  const saved = S.outfits.filter((o) => {
+    const ids = partIds(o.parts);
+    if (!isComplete(o.parts) || !ids.every((id) => readyIds.has(id)) || avoid.has(keyOf(o.parts))) return false;
+    if ((o.occ || []).length && !o.occ.includes(occ)) return false;
+    if (weather && (o.weather || []).length && !o.weather.includes(weather)) return false;
+    return ![o.parts.top, o.parts.bottom, o.parts.dress].some((id) => { const r = id && idx.get(id); return r && daysFrom(r.last, today) <= 2; });
+  }).sort((a, b) => lastOf(a).localeCompare(lastOf(b)));
+  if (saved[0]) {
+    const o = saved[0];
+    res.push({ parts: cloneParts(o.parts), key: keyOf(o.parts), name: o.name, reason: 'Bộ bạn đã lưu, hợp dịp và thời tiết hôm nay.', outfitId: o.id, saved: true });
+  }
+  const more = suggestRules(ready, { occ, weather, count: 3 - res.length, avoid: [...avoid, ...res.map((r) => r.key)], bonus: recencyBonus(idx, today) });
+  for (const r of more) {
+    const same = S.outfits.find((o) => keyOf(o.parts) === r.key);
+    res.push({ ...r, name: same ? same.name : '', outfitId: same ? same.id : null, saved: !!same });
+  }
+  if (!res.length && TD.avoid.length && !retry) { TD.avoid = []; return suggestToday(true); }
+  TD.results = res;
+  TD.avoid.push(...res.map((r) => r.key));
+  TD.msg = res.length ? '' : 'Chưa phối được bộ nào hợp hôm nay. Thử chọn dịp hoặc thời tiết khác, hoặc xem có nhiều món đang giặt không.';
+}
+
+function renderToday() {
+  const today = todayIso();
+  if (TD.forDate !== today) { TD.forDate = today; TD.occ = ''; TD.weather = ''; TD.results = []; TD.avoid = []; TD.msg = ''; }
+  const head = `<div class="top"><h1>Hôm nay</h1><span class="count">${dayLabel(today)}</span></div>
+    <div class="seg">${[['today', 'Mặc gì'], ['cal', 'Lịch đã mặc'], ['stats', 'Thống kê']].map(([id, n]) => `<button class="${S.tv === id ? 'on' : ''}" data-tv="${id}">${n}</button>`).join('')}</div>`;
+  if (!S.items.length) {
+    $app.innerHTML = head + `<div class="empty"><div class="art">${ICON.hanger}</div><h2>Tủ đồ chưa có món nào</h2>
+      <p>Thêm quần áo, giày, túi vào tủ đồ trước. Sau đó mỗi sáng app sẽ gợi ý bạn mặc gì.</p>
+      <button class="btn" data-act="go-closet">Sang Tủ đồ</button></div>`;
+    return;
+  }
+  if (S.tv === 'cal') { $app.innerHTML = head + calendarHtml(); return; }
+  if (S.tv === 'stats') { $app.innerHTML = head + statsHtml(); return; }
+
+  const w = TD.wx;
+  const place = TD.place || HANOI;
+  const line = w ? `${wmoText(w.code)} · ${Math.round(w.tmin)}–${Math.round(w.tmax)}°C${w.rain != null && w.rain >= 30 ? ` · khả năng mưa ${w.rain}%` : ''}`
+    : TD.wxState === 'error' ? 'Chưa lấy được thời tiết. <button class="link" data-act="wx-retry">Thử lại</button>' : 'Đang lấy thời tiết…';
+  const tips = [];
+  if (w && w.rain != null && w.rain >= 50) tips.push('Nhớ mang ô hoặc áo mưa');
+  if (w && w.tmin < 18 && tdWeather() !== 'lanh') tips.push('Sáng sớm và tối se lạnh, nên mang thêm áo khoác mỏng');
+  const wxCard = `<div class="wx">
+    <div class="wx-t">${w ? Math.round(w.now != null ? w.now : w.tmax) + '°' : '–'}</div>
+    <div class="wx-info"><b>${esc(place.name)} <button class="link" data-act="place-change">Đổi</button></b><span>${line}</span>${tips.map((t) => `<span class="wx-tip">${t}</span>`).join('')}</div>
+  </div>`;
+  const washing = S.items.filter((i) => i.status === 'giat').length;
+  const laundry = washing ? `<div class="banner"><div><b>${washing} món đang giặt</b><span>App không gợi ý các món này cho tới khi bạn báo giặt xong.</span></div><button class="chip on" data-act="laundry-done">Giặt xong</button></div>` : '';
+
+  const tw = todayWear();
+  let body;
+  if (tw) {
+    const o = tw.outfitId && S.outfits.find((x) => x.id === tw.outfitId);
+    const mains = [tw.parts.top, tw.parts.bottom, tw.parts.dress].filter(Boolean);
+    const allWashing = mains.every((id) => getItem(id)?.status === 'giat');
+    body = `<div class="section-title">Hôm nay bạn mặc</div>
+      <div class="result">
+        ${collage(tw.parts)}
+        <div class="result-info">
+          <b>${esc(o ? o.name : defaultOutfitName(tw.parts))}</b>
+          <p>Đã ghi vào lịch. Mấy ngày tới app sẽ tránh gợi ý lại các món này.</p>
+          <div class="duo small"><button class="btn ghost" data-act="wear-edit" data-date="${today}">Sửa</button>
+          ${mains.length ? `<button class="btn ghost" data-act="wear-laundry" ${allWashing ? 'disabled' : ''}>${allWashing ? 'Đang giặt ✓' : 'Cho vào giặt'}</button>` : ''}</div>
+        </div>
+      </div>
+      <button class="btn ghost block" data-act="wear-undo" style="margin-top:6px">Bỏ ghi, xem gợi ý khác</button>`;
+  } else {
+    if (!TD.results.length && !TD.msg) suggestToday();
+    const occs = OCCASIONS.filter((o) => o.id !== 'onha');
+    body = `<div class="section-title">Hôm nay bạn đi đâu?</div>
+      <div class="chips scroll">${occs.map((o) => `<button class="chip ${tdOcc() === o.id ? 'on' : ''}" data-tocc="${o.id}">${o.name}</button>`).join('')}</div>
+      <div class="chips sm" style="margin:-6px 0 6px">${WEATHER.map((o) => `<button class="chip ${tdWeather() === o.id ? 'on' : ''}" data-tw="${o.id}">${o.name}</button>`).join('')}</div>
+      ${TD.msg ? `<p class="note warn">${esc(TD.msg)}</p>` : ''}
+      ${TD.results.map((r, i) => `
+        <div class="result">
+          ${collage(r.parts)}
+          <div class="result-info">
+            <b>${esc(r.name || defaultOutfitName(r.parts))}</b>
+            <p>${esc(r.reason || '')}</p>
+            <div class="duo small">
+              <button class="btn" data-act="wear-res" data-i="${i}">Mặc bộ này</button>
+              ${r.saved ? '<button class="btn ghost" disabled>Đã lưu ✓</button>' : `<button class="btn ghost" data-act="save-tres" data-i="${i}">Lưu</button>`}
+            </div>
+          </div>
+        </div>`).join('')}
+      <div class="duo" style="margin-top:10px">
+        <button class="btn ghost" data-act="today-more">Gợi ý khác</button>
+        <button class="btn ghost" data-act="wear-edit" data-date="${today}">Tự chọn đồ</button>
+      </div>
+      <p class="note">Bấm "Mặc bộ này" mỗi ngày để app ghi lại. Ghi đều tay thì phần Thống kê sẽ cho biết món nào mặc nhiều, món nào bị bỏ quên.</p>`;
+  }
+  $app.innerHTML = head + wxCard + laundry + body;
+}
+
+// ---------- Lịch đã mặc ----------
+function calendarHtml() {
+  const today = todayIso();
+  const ym = S.calMonth || today.slice(0, 7);
+  const [y, m] = ym.split('-').map(Number);
+  const nDays = new Date(y, m, 0).getDate();
+  const lead = (new Date(y, m - 1, 1).getDay() + 6) % 7; // tuần bắt đầu từ thứ Hai
+  const map = new Map(S.wears.map((w) => [w.date, w]));
+  let cells = '<span></span>'.repeat(lead);
+  let count = 0;
+  for (let d = 1; d <= nDays; d++) {
+    const iso = `${ym}-${String(d).padStart(2, '0')}`;
+    const w = map.get(iso);
+    const it = w && getItem(mainId(w.parts));
+    if (w) count++;
+    cells += `<button class="cal-day ${iso === today ? 'today' : ''} ${w ? 'has' : ''}" data-day="${iso}" ${iso > today ? 'disabled' : ''}>
+      <span>${d}</span>${it ? `<img src="${imgUrl(it)}" alt="">` : ''}</button>`;
+  }
+  const atNow = ym >= today.slice(0, 7);
+  return `<div class="cal-head">
+      <button class="icon-btn" data-cal="-1" aria-label="Tháng trước">‹</button>
+      <b>Tháng ${m}/${y}</b>
+      <button class="icon-btn" data-cal="1" aria-label="Tháng sau" ${atNow ? 'disabled' : ''}>›</button>
+    </div>
+    <div class="cal">${['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'].map((d) => `<span class="cal-wd">${d}</span>`).join('')}${cells}</div>
+    <p class="note">${count ? `Tháng này đã ghi ${count} ngày.` : 'Tháng này chưa ghi ngày nào.'} Chạm vào một ngày để ghi hoặc sửa đồ đã mặc hôm đó, kể cả những ngày đã qua.</p>`;
+}
+
+// ---------- Thống kê ----------
+function statsHtml() {
+  const st = computeStats(S.items, S.wears, todayIso());
+  const itemRow = (it, sub) => `<button class="check" data-edit="${it.id}"><span class="mini"><img src="${imgUrl(it)}" alt=""></span><span class="lbl"><span>${esc(it.name)}</span><small>${sub}</small></span></button>`;
+  const bars = (rows) => {
+    const max = Math.max(1, ...rows.map((r) => r.v));
+    return `<div class="list bars">${rows.map((r) => `<div class="bar-row"><span class="bl">${r.sw ? `<i class="sw" style="background:${r.sw}"></i>` : ''}${esc(r.name)}</span><div class="bar"><i style="width:${Math.round((r.v / max) * 100)}%"></i></div><b>${r.v}</b></div>`).join('')}</div>`;
+  };
+  const catRows = CATS.filter((c) => st.byCat[c.id]).map((c) => ({ name: c.name, v: st.byCat[c.id] }));
+  const colorRows = COLORS.filter((c) => st.byColor[c.id]).map((c) => ({ name: c.name, v: st.byColor[c.id], sw: c.css })).sort((a, b) => b.v - a.v);
+
+  let wearPart;
+  if (!st.days) {
+    wearPart = `<div class="soon" style="margin-bottom:18px"><h2>Chưa có lịch sử mặc đồ</h2><p>Mỗi ngày bấm "Mặc bộ này" ở trang Mặc gì, hoặc ghi vào Lịch đã mặc. Sau vài tuần, app sẽ chỉ ra món bạn mặc nhiều nhất và món bị bỏ quên.</p></div>`;
+  } else {
+    wearPart = `
+      <div class="section-title">Mặc nhiều nhất</div>
+      <div class="list checks">${st.most.map((r) => itemRow(r.it, `${r.count} lần · lần cuối ${shortDate(r.last)}`)).join('')}</div>
+      <div class="section-title">Lâu chưa mặc <small>từ 3 tháng trở lên</small></div>
+      ${st.forgotten.length ? `<div class="list checks">${st.forgotten.slice(0, 10).map((r) => itemRow(r.it, r.never ? `Chưa mặc lần nào trong ${r.days} ngày ghi lại` : `${r.days} ngày chưa mặc`)).join('')}</div>
+        <p class="note" style="margin:-8px 0 18px">Những món này nên mặc lại, cho mượn hoặc thanh lý cho gọn tủ.</p>`
+        : `<p class="note" style="margin:-4px 0 18px">${st.span < 90 ? `Bạn mới ghi được ${st.span} ngày. Cần ghi khoảng 3 tháng thì app mới biết chắc món nào bị bỏ quên.` : 'Không có món nào bị bỏ quên. Tủ đồ đang được dùng đều.'}</p>`}
+      ${st.neverYet.length ? `<div class="section-title">Chưa mặc lần nào <small>kể từ khi bắt đầu ghi</small></div>
+        <div class="list checks">${st.neverYet.slice(0, 10).map((r) => itemRow(r.it, `${r.days} ngày chưa mặc`)).join('')}</div>` : ''}`;
+  }
+  const statusRows = STATUS.filter((s) => st.byStatus[s.id]);
+  return `
+    <div class="stat tiles">
+      <div><b>${S.items.length}</b><span>món trong tủ</span></div>
+      <div><b>${st.last30}</b><span>ngày đã ghi trong 30 ngày qua</span></div>
+      <div><b>${st.days ? st.neverCount : '–'}</b><span>món chưa mặc lần nào</span></div>
+    </div>
+    ${wearPart}
+    ${st.tips.length ? `<div class="section-title">Gợi ý cho tủ đồ</div><div class="tips">${st.tips.map((t) => `<p>${esc(t)}</p>`).join('')}</div>` : ''}
+    ${statusRows.length ? `<div class="section-title">Đang không dùng được</div>
+      <div class="list">${statusRows.map((s) => `<button class="row" data-gostatus="${s.id}" style="width:100%"><span>${s.name}</span><b>${st.byStatus[s.id]} món ›</b></button>`).join('')}</div>` : ''}
+    <div class="section-title">Theo loại</div>${bars(catRows)}
+    ${colorRows.length ? `<div class="section-title">Theo màu <small>món nhiều màu được tính ở mỗi màu</small></div>${bars(colorRows)}` : ''}`;
+}
+
+async function todayClick(t) {
+  const today = todayIso();
+  if (t.dataset.tv) { S.tv = t.dataset.tv; render(); window.scrollTo(0, 0); return true; }
+  if (t.dataset.tocc) { TD.occ = t.dataset.tocc; TD.results = []; TD.avoid = []; TD.msg = ''; render(); return true; }
+  if (t.dataset.tw) { TD.weather = t.dataset.tw; TD.results = []; TD.avoid = []; TD.msg = ''; render(); return true; }
+  if (t.dataset.cal) {
+    const [y, m] = (S.calMonth || today.slice(0, 7)).split('-').map(Number);
+    const d = new Date(y, m - 1 + Number(t.dataset.cal), 1);
+    S.calMonth = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}`;
+    render(); return true;
+  }
+  if (t.dataset.day) { openWear(t.dataset.day); return true; }
+  if (t.dataset.gostatus) {
+    S.f.status.clear(); S.f.status.add(t.dataset.gostatus);
+    S.cat = 'all'; S.showFilter = false; S.tab = 'closet'; render(); window.scrollTo(0, 0); return true;
+  }
+  switch (t.dataset.act) {
+    case 'place-change': openPlace(); return true;
+    case 'wx-retry': loadTodayWeather(true); return true;
+    case 'today-more': TD.results = []; TD.msg = ''; render(); return true;
+    case 'wear-edit': openWear(t.dataset.date); return true;
+    case 'wear-res': {
+      const r = TD.results[+t.dataset.i];
+      if (!r) return true;
+      await saveWear(today, r.parts, r.outfitId);
+      render(); window.scrollTo(0, 0);
+      toast('Đã ghi: hôm nay bạn mặc bộ này');
+      return true;
+    }
+    case 'save-tres': {
+      const r = TD.results[+t.dataset.i];
+      if (!r || r.saved) return true;
+      const now = Date.now();
+      const o = { id: uid(), name: defaultOutfitName(r.parts), parts: cloneParts(r.parts), occ: [tdOcc()], weather: tdWeather() ? [tdWeather()] : [], note: r.reason || '', createdAt: now, updatedAt: now };
+      await db.put('outfits', o);
+      S.outfits.push(o);
+      r.saved = true; r.outfitId = o.id; r.name = o.name;
+      render(); toast('Đã lưu vào Phối đồ');
+      return true;
+    }
+    case 'wear-undo': await deleteWear(today); TD.results = []; TD.msg = ''; render(); return true;
+    case 'wear-laundry': {
+      const tw = todayWear();
+      if (!tw) return true;
+      const n = await setStatus([tw.parts.top, tw.parts.bottom, tw.parts.dress].filter(Boolean), 'giat');
+      render(); toast(n ? `Đã đánh dấu ${n} món đang giặt` : 'Các món này đã ở trạng thái đang giặt');
+      return true;
+    }
+    case 'laundry-done': {
+      const n = await setStatus(S.items.filter((i) => i.status === 'giat').map((i) => i.id), '');
+      TD.results = []; TD.avoid = [];
+      render(); toast(`Đã đưa ${n} món về tủ`);
+      return true;
+    }
+  }
+  return false;
+}
+
+// ---------- Bảng ghi đồ mặc một ngày ----------
+let W = null;
+function openWear(date) {
+  const w = wearOf(date);
+  W = { date, parts: cloneParts(w && w.parts), outfitId: w ? w.outfitId : null, had: !!w, tab: S.outfits.length ? 'outfits' : 'items', slot: 'top' };
+  if (!S.items.some((i) => SLOT_OF[i.cat] === 'top') && S.items.some((i) => SLOT_OF[i.cat] === 'dress')) W.slot = 'dress';
+  showSheet('wear');
+  renderWear();
+}
+function renderWear() {
+  if (!W) return;
+  const scroll = document.querySelector('#sheet .body')?.scrollTop || 0;
+  const isToday = W.date === todayIso();
+  const still = $sheet.querySelector('.panel') ? ' still' : ''; // vẽ lại thì không chạy hiệu ứng trượt lên
+  let pickArea;
+  if (W.tab === 'outfits') {
+    const list = [...S.outfits].sort((a, b) => b.updatedAt - a.updatedAt);
+    pickArea = list.length
+      ? `<div class="grid2">${list.map((o) => `<button class="ocard ${W.outfitId === o.id ? 'sel' : ''}" data-wo="${o.id}">${collage(o.parts)}<div class="nm">${esc(o.name)}</div></button>`).join('')}</div>`
+      : '<p class="note">Bạn chưa lưu bộ phối nào. Chọn "Từng món" để tự chọn.</p>';
+  } else {
+    const filled = (s) => (s === 'acc' ? W.parts.acc.length : W.parts[s] ? 1 : 0);
+    const pool = S.items.filter((i) => SLOT_OF[i.cat] === W.slot).sort((a, b) => b.createdAt - a.createdAt);
+    const sel = (id) => (W.slot === 'acc' ? W.parts.acc.includes(id) : W.parts[W.slot] === id);
+    pickArea = `<div class="chips scroll" style="margin-bottom:10px">${SLOTS.filter((s) => S.items.some((i) => SLOT_OF[i.cat] === s.id)).map((s) => `<button class="chip ${W.slot === s.id ? 'on' : ''}" data-wslot="${s.id}">${s.name}${filled(s.id) ? ' <span class="tick">✓</span>' : ''}</button>`).join('')}</div>
+      <div class="strip">${pool.length ? pool.map((it) => `<button class="thumb ${sel(it.id) ? 'on' : ''}" data-wpick="${it.id}" title="${esc(it.name)}"><img src="${imgUrl(it)}" alt="${esc(it.name)}"></button>`).join('') : '<p class="note">Tủ đồ chưa có món nào thuộc nhóm này.</p>'}</div>`;
+  }
+  $sheet.innerHTML = `
+    <div class="panel tall${still}" role="dialog" aria-modal="true" aria-labelledby="wr-title">
+      <header><button data-act="close">Hủy</button><h2 id="wr-title">${isToday ? 'Hôm nay mặc gì' : 'Đã mặc ' + dayLabel(W.date)}</h2><button data-act="save">Lưu</button></header>
+      <div class="body">
+        <div class="stage">${collage(W.parts, 'big')}</div>
+        <div class="seg">${[['outfits', 'Bộ đã lưu'], ['items', 'Từng món']].map(([id, n]) => `<button class="${W.tab === id ? 'on' : ''}" data-wtab="${id}">${n}</button>`).join('')}</div>
+        ${pickArea}
+        <div class="actions">
+          <button class="btn block" data-act="save">Lưu vào lịch</button>
+          ${W.had ? '<button class="btn danger block" data-act="wear-del">Xóa ghi chép ngày này</button>' : ''}
+        </div>
+      </div>
+    </div>`;
+  const body = document.querySelector('#sheet .body');
+  if (body) body.scrollTop = scroll;
+}
+function closeWear() { W = null; hideSheet(); render(); }
+async function wearClick(ev) {
+  if (ev.target === $sheet) return closeWear();
+  const t = ev.target.closest('button');
+  if (!t || !W) return;
+  if (t.dataset.wtab) { W.tab = t.dataset.wtab; renderWear(); return; }
+  if (t.dataset.wslot) { W.slot = t.dataset.wslot; renderWear(); return; }
+  if (t.dataset.wo) {
+    const o = S.outfits.find((x) => x.id === t.dataset.wo);
+    if (o) { W.parts = cloneParts(o.parts); W.outfitId = o.id; renderWear(); }
+    return;
+  }
+  if (t.dataset.wpick) {
+    const it = getItem(t.dataset.wpick);
+    if (!it) return;
+    const err = pickInto(W.parts, it);
+    if (err) return toast(err);
+    W.outfitId = null;
+    renderWear();
+    return;
+  }
+  switch (t.dataset.act) {
+    case 'close': closeWear(); break;
+    case 'save':
+      if (!partIds(W.parts).length) { toast('Bạn chọn ít nhất một món nhé'); break; }
+      await saveWear(W.date, W.parts, W.outfitId);
+      if (W.date === todayIso()) TD.results = [];
+      closeWear(); toast('Đã ghi vào lịch');
+      break;
+    case 'wear-del':
+      if (!confirm(`Xóa ghi chép đồ mặc ngày ${dayLabel(W.date)}?`)) break;
+      await deleteWear(W.date);
+      closeWear(); toast('Đã xóa');
+      break;
+  }
+}
+
+// ---------- Đổi thành phố xem thời tiết ----------
+let PL = null;
+function openPlace() {
+  PL = { results: [], msg: '', searching: false };
+  $sheet.innerHTML = `
+    <div class="panel" role="dialog" aria-modal="true" aria-labelledby="pl-title">
+      <header><button data-act="close">Hủy</button><h2 id="pl-title">Bạn ở đâu?</h2><span style="width:64px"></span></header>
+      <div class="body">
+        <div class="field"><label for="pl-q">Thành phố để xem thời tiết hằng ngày</label><input type="text" id="pl-q" placeholder="Ví dụ: Hà Nội, Đà Nẵng, TP Hồ Chí Minh" autocomplete="off"></div>
+        <div id="pl-list"></div>
+      </div>
+    </div>`;
+  showSheet('place');
+  renderPlaceList();
+  document.getElementById('pl-q').focus();
+}
+function renderPlaceList() {
+  const el = document.getElementById('pl-list');
+  if (!el || !PL) return;
+  if (PL.searching) { el.innerHTML = '<div class="busy-row" style="padding:4px 0 16px"><span class="spin"></span>Đang tìm…</div>'; return; }
+  el.innerHTML = PL.results.map((p, i) => `<button class="place" data-pl="${i}"><b>${esc(p.name)}</b><span>${esc(p.sub)}</span></button>`).join('')
+    + (PL.msg ? `<p class="note">${esc(PL.msg)}</p>` : '');
+}
+let plTimer;
+$sheet.addEventListener('input', (ev) => {
+  if (sheetMode !== 'place' || ev.target.id !== 'pl-q') return;
+  clearTimeout(plTimer);
+  const q = ev.target.value.trim();
+  if (q.length < 2) { PL.results = []; PL.msg = ''; renderPlaceList(); return; }
+  plTimer = setTimeout(async () => {
+    PL.searching = true; renderPlaceList();
+    try {
+      PL.results = await searchPlace(q);
+      PL.msg = PL.results.length ? '' : 'Không thấy nơi này. Thử gõ tên khác.';
+    } catch {
+      PL.results = []; PL.msg = 'Không tìm được lúc này. Bạn kiểm tra mạng nhé.';
+    }
+    PL.searching = false;
+    if (sheetMode === 'place') renderPlaceList();
+  }, 450);
+});
+async function placeClick(ev) {
+  if (ev.target === $sheet) { PL = null; hideSheet(); return; }
+  const t = ev.target.closest('button');
+  if (!t || !PL) return;
+  if (t.dataset.act === 'close') { PL = null; hideSheet(); return; }
+  if (t.dataset.pl !== undefined) {
+    const p = PL.results[+t.dataset.pl];
+    TD.place = { name: p.name, sub: p.sub, lat: p.lat, lon: p.lon };
+    await db.setSetting('homePlace', TD.place);
+    PL = null; hideSheet();
+    TD.weather = '';
+    loadTodayWeather(true);
+  }
+}
+
 // ================== Sự kiện ==================
 document.getElementById('tabbar').addEventListener('click', (ev) => {
   const b = ev.target.closest('button[data-tab]');
@@ -1772,6 +2225,7 @@ document.getElementById('tabbar').addEventListener('click', (ev) => {
   S.tab = b.dataset.tab;
   window.scrollTo(0, 0);
   render();
+  if (S.tab === 'today') loadTodayWeather();
 });
 
 $app.addEventListener('click', async (ev) => {
@@ -1786,6 +2240,7 @@ $app.addEventListener('click', async (ev) => {
     return;
   }
   if (S.tab === 'trips' && (await tripClick(t))) return;
+  if (S.tab === 'today' && (await todayClick(t))) return;
   if (t.dataset.outfit) { openOutfit(S.outfits.find((o) => o.id === t.dataset.outfit)); return; }
   if (t.dataset.ocat) { S.ocat = t.dataset.ocat; render(); return; }
   switch (t.dataset.act) {
@@ -1822,7 +2277,7 @@ $app.addEventListener('click', async (ev) => {
       break;
     case 'add': openEditor(null); break;
     case 'toggle-filter': S.showFilter = !S.showFilter; render(); break;
-    case 'clear-filter': S.f.colors.clear(); S.f.weather.clear(); S.f.occ.clear(); S.q = ''; render(); break;
+    case 'clear-filter': S.f.colors.clear(); S.f.weather.clear(); S.f.occ.clear(); S.f.status.clear(); S.q = ''; render(); break;
     case 'toggle-autobg':
       S.autoBg = !S.autoBg;
       await db.setSetting('autoBg', S.autoBg);
@@ -1843,6 +2298,8 @@ $app.addEventListener('input', (ev) => {
 
 $sheet.addEventListener('click', (ev) => {
   if (sheetMode === 'trip-new') return newTripClick(ev);
+  if (sheetMode === 'wear') return wearClick(ev);
+  if (sheetMode === 'place') return placeClick(ev);
   if (sheetMode === 'trip-add') return tripAddClick(ev);
   if (sheetMode === 'ess-edit') return essEditClick(ev);
   if (sheetMode === 'outfit') return outfitClick(ev);
@@ -1851,6 +2308,11 @@ $sheet.addEventListener('click', (ev) => {
   if (ev.target === $sheet) { closeEditor(); return; }
   const t = ev.target.closest('button');
   if (!t || !E) return;
+  if (t.dataset.estatus !== undefined) {
+    E.status = t.dataset.estatus;
+    t.parentElement.querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c === t));
+    return;
+  }
   if (t.dataset.ecat) {
     E.cat = t.dataset.ecat;
     t.parentElement.querySelectorAll('.chip').forEach((c) => c.classList.toggle('on', c === t));
@@ -1870,6 +2332,7 @@ $sheet.addEventListener('click', (ev) => {
     case 'remove-bg': doRemoveBg(); break;
     case 'use-cut': E.useCutout = true; renderPhoto(); break;
     case 'use-orig': E.useCutout = false; renderPhoto(); break;
+    case 'wear-item': wearItemToday(E.id, t); break;
     case 'toggle-wrinkle': E.wrinkle = !E.wrinkle; t.classList.toggle('on', E.wrinkle); break;
   }
 });
@@ -1882,6 +2345,7 @@ $picker.addEventListener('change', () => onPicked($picker.files[0]));
     S.items = await db.all('items');
     S.outfits = await db.all('outfits');
     S.trips = await db.all('trips');
+    S.wears = await db.all('wears');
     if (isStandalone()) { try { navigator.storage.persist(); } catch {} }
     S.autoBg = await db.getSetting('autoBg', true);
     S.essT = await db.getSetting('essTemplate', null);
@@ -1891,6 +2355,7 @@ $picker.addEventListener('change', () => onPicked($picker.files[0]));
     return;
   }
   render();
+  loadTodayWeather();
   // Lưu app vào máy để mở được cả khi không có mạng
   if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js').catch((e) => console.warn(e));
 })();

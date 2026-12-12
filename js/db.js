@@ -1,7 +1,7 @@
 // Kho dữ liệu nằm ngay trong trình duyệt của điện thoại (IndexedDB).
 // Không gửi gì lên mạng.
 const DB_NAME = 'tu-do';
-const VERSION = 1;
+const VERSION = 2;
 let dbPromise;
 
 function openDb() {
@@ -10,7 +10,7 @@ function openDb() {
       const req = indexedDB.open(DB_NAME, VERSION);
       req.onupgradeneeded = () => {
         const d = req.result;
-        for (const name of ['items', 'outfits', 'trips']) {
+        for (const name of ['items', 'outfits', 'trips', 'wears']) {
           if (!d.objectStoreNames.contains(name)) d.createObjectStore(name, { keyPath: 'id' });
         }
         if (!d.objectStoreNames.contains('settings')) d.createObjectStore('settings', { keyPath: 'key' });

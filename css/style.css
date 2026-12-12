@@ -369,3 +369,51 @@ details.profile textarea:focus { border-color: var(--accent); }
 .ess-opts .chip { height: 32px; font-size: 13px; }
 .ee-head { display: flex; align-items: baseline; justify-content: space-between; }
 .link.danger { color: var(--danger); font-size: 13px; }
+
+/* ---------- Hôm nay, lịch, thống kê ---------- */
+.seg { display: flex; background: var(--chip); border-radius: 12px; padding: 3px; margin-bottom: 16px; }
+.seg button { flex: 1; height: 36px; border-radius: 10px; font-size: 14px; color: var(--muted); font-weight: 600; }
+.seg button.on { background: var(--surface); color: var(--accent); box-shadow: 0 1px 4px rgba(150, 70, 100, .15); }
+.wx { display: flex; gap: 14px; align-items: center; background: var(--accent-soft); border-radius: var(--radius); padding: 14px 16px; margin-bottom: 14px; }
+.wx-t { font-size: 38px; font-weight: 700; color: var(--accent); line-height: 1; min-width: 64px; text-align: center; }
+.wx-info { display: flex; flex-direction: column; gap: 2px; font-size: 14px; min-width: 0; }
+.wx-info b { font-size: 16px; }
+.wx-info b .link { font-size: 13px; font-weight: 400; margin-left: 4px; }
+.wx-info > span { color: var(--muted); }
+.wx-info .wx-tip { color: var(--ink); font-weight: 600; }
+.wx-info .wx-tip::before { content: "• "; color: var(--accent); }
+.card .ph { position: relative; }
+.card .ph.away img { opacity: .45; }
+.badge { position: absolute; left: 6px; bottom: 6px; background: var(--ink); color: var(--bg); font-size: 11px; font-weight: 600; border-radius: 99px; padding: 2px 8px; }
+.wear-line { display: flex; align-items: center; justify-content: space-between; gap: 10px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; margin-bottom: 20px; font-size: 14px; }
+.wear-line .chip { height: 34px; flex: none; }
+.wear-line .chip:disabled { opacity: 1; }
+.ocard.sel .collage { outline: 3px solid var(--accent); outline-offset: -3px; }
+.cal-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 10px; }
+.cal-head b { font-size: 17px; }
+.cal-head .icon-btn { font-size: 22px; }
+.cal-head .icon-btn:disabled { opacity: .3; }
+.cal { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 4px; }
+.cal-wd { text-align: center; font-size: 12px; color: var(--muted); padding: 4px 0; font-weight: 600; }
+.cal-day { aspect-ratio: 3 / 4; background: var(--surface); border: 1px solid var(--line); border-radius: 10px; position: relative; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.cal-day span { position: absolute; left: 4px; top: 2px; font-size: 12px; color: var(--muted); z-index: 1; }
+.cal-day img { max-width: 82%; max-height: 70%; object-fit: contain; margin-top: 10px; }
+.cal-day.has { background: var(--card); border-color: var(--card); }
+.cal-day.today { border: 2px solid var(--accent); }
+.cal-day.today span { color: var(--accent); font-weight: 700; }
+.cal-day:disabled { opacity: .35; }
+.stat.tiles { margin-top: 0; align-items: stretch; }
+.stat.tiles > div { flex: 1; }
+.stat.tiles span { display: block; margin-top: 6px; line-height: 1.3; }
+button.check { width: 100%; text-align: left; }
+.bars { padding: 6px 14px; }
+.bar-row { display: grid; grid-template-columns: 116px 1fr 28px; align-items: center; gap: 10px; padding: 7px 0; font-size: 14px; }
+.bar-row .bar { margin: 0; height: 8px; }
+.bar-row b { text-align: right; font-weight: 600; }
+.bar-row .bl { display: flex; align-items: center; gap: 6px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.bar-row .sw { flex: none; width: 14px; height: 14px; border-radius: 50%; border: 1px solid var(--line); }
+.tips { border-left: 3px solid var(--accent); padding: 2px 0 2px 12px; margin-bottom: 18px; }
+.tips p { margin: 4px 0; font-size: 14px; }
+.list button.row { text-align: left; }
+.duo.small .btn { padding: 0 8px; white-space: nowrap; }
+.panel.still { animation: none; }
